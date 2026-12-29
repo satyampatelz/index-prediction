@@ -4,6 +4,10 @@ A machine learning project that predicts the direction of India's three
 main stock market indices at three timeframes: tomorrow, the next
 5 trading days, and intraday (next 1 hour).
 
+**Live dashboard:** https://indexprediction.duckdns.org/ — NIFTY live
+price, day chart and honest WAIT / signal card, running on an Oracle
+Cloud server (paper only).
+
 ## The honest idea
 
 Nobody can predict the exact price. So this model never claims one.
