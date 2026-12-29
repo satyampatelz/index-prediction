@@ -1,0 +1,542 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+<meta name="color-scheme" content="dark" />
+<link rel="icon" href="data:," />
+<title>NIFTY Signal Dashboard — Public</title>
+<link rel="preconnect" href="https://fonts.googleapis.com" />
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+<link href="https://fonts.googleapis.com/css2?family=Manrope:wght@500;600;700;800&family=JetBrains+Mono:wght@500;600;700&display=swap" rel="stylesheet" />
+<style>
+  :root{
+    --bg:#0a0d12; --bg2:#0d1119; --card:#11161f; --card2:#161d29;
+    --line:#232c3a; --line-soft:#1a2230;
+    --text:#edf1f7; --muted:#8a96a8; --faint:#5d6a7d;
+    --green:#2bd98a; --green-dim:rgba(43,217,138,.12);
+    --red:#ff5c6c; --red-dim:rgba(255,92,108,.12);
+    --amber:#f5b544; --amber-dim:rgba(245,181,68,.12);
+    --blue:#5aa9ff;
+    --radius:18px;
+  }
+  *{box-sizing:border-box}
+  html{-webkit-text-size-adjust:100%}
+  body{
+    margin:0; background:
+      radial-gradient(900px 480px at 85% -10%, rgba(43,217,138,.07), transparent 60%),
+      radial-gradient(700px 420px at -10% 0%, rgba(90,169,255,.06), transparent 55%),
+      linear-gradient(180deg,var(--bg2),var(--bg) 320px);
+    color:var(--text);
+    font-family:"Manrope",system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;
+    padding-bottom:max(env(safe-area-inset-bottom,0px),var(--bottom-padding,0px));
+    min-height:100vh;
+  }
+  .wrap{max-width:880px;margin:0 auto;padding:20px 16px 40px}
+  .mono{font-family:"JetBrains Mono",ui-monospace,SFMono-Regular,Menlo,monospace;font-variant-numeric:tabular-nums}
+
+  /* ---------- top bar ---------- */
+  .topbar{display:flex;align-items:flex-start;justify-content:space-between;gap:14px;flex-wrap:wrap}
+  .brand h1{margin:0;font-size:21px;font-weight:800;letter-spacing:-.01em;line-height:1.2}
+  .brand h1 .thin{color:var(--muted);font-weight:600}
+  .brand .sub{margin-top:3px;font-size:12.5px;color:var(--muted);font-weight:600}
+  .badge{display:inline-flex;align-items:center;gap:6px;margin-left:8px;vertical-align:2px;
+    font-size:10.5px;font-weight:800;letter-spacing:.08em;color:var(--blue);
+    border:1px solid rgba(90,169,255,.35);background:rgba(90,169,255,.10);
+    padding:3px 8px;border-radius:999px}
+  .clockbox{text-align:right}
+  .clock{font-size:24px;font-weight:700;letter-spacing:.01em;line-height:1}
+  .clock .sec{color:var(--green)}
+  .clockdate{margin-top:4px;font-size:12px;color:var(--muted);font-weight:600}
+  .mkt{display:inline-flex;align-items:center;gap:7px;margin-top:7px;font-size:12px;font-weight:800;letter-spacing:.04em}
+  .dot{width:8px;height:8px;border-radius:50%;background:var(--faint);flex:none}
+  .dot.open{background:var(--green);box-shadow:0 0 0 0 rgba(43,217,138,.5);animation:pulse 2s infinite}
+  .dot.closed{background:var(--red)}
+  @keyframes pulse{0%{box-shadow:0 0 0 0 rgba(43,217,138,.45)}70%{box-shadow:0 0 0 7px rgba(43,217,138,0)}100%{box-shadow:0 0 0 0 rgba(43,217,138,0)}}
+  @media (prefers-reduced-motion:reduce){.dot.open{animation:none}}
+
+  /* ---------- cards ---------- */
+  .card{background:linear-gradient(180deg,var(--card2),var(--card));border:1px solid var(--line-soft);
+    border-radius:var(--radius);padding:20px;margin-top:16px}
+  .card-label{font-size:11px;font-weight:800;letter-spacing:.12em;color:var(--faint);text-transform:uppercase}
+
+  /* price */
+  .price-row{display:flex;align-items:flex-end;justify-content:space-between;gap:16px;flex-wrap:wrap;margin-top:8px}
+  .price{font-size:clamp(40px,9vw,56px);font-weight:700;line-height:1;letter-spacing:-.01em}
+  .price .dec{color:var(--muted);font-size:.62em}
+  .change{margin-top:9px;font-size:16px;font-weight:700;display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+  .change .pill{padding:3px 9px;border-radius:999px;font-size:13.5px}
+  .up{color:var(--green)} .down{color:var(--red)} .flat{color:var(--muted)}
+  .pill.up{background:var(--green-dim)} .pill.down{background:var(--red-dim)} .pill.flat{background:rgba(138,150,168,.14)}
+  .asof{text-align:right;font-size:12.5px;color:var(--muted);font-weight:600;line-height:1.55}
+  .asof b{color:var(--text)}
+  .stale{display:none;margin-top:6px;font-size:11px;font-weight:800;letter-spacing:.08em;color:var(--amber);
+    border:1px solid rgba(245,181,68,.4);background:var(--amber-dim);padding:3px 8px;border-radius:999px}
+  .stale.on{display:inline-block}
+  .stats{display:grid;grid-template-columns:repeat(4,1fr);gap:10px;margin-top:18px}
+  .stat{background:rgba(255,255,255,.025);border:1px solid var(--line-soft);border-radius:12px;padding:11px 12px}
+  .stat .k{font-size:10.5px;font-weight:800;letter-spacing:.1em;color:var(--faint);text-transform:uppercase}
+  .stat .v{margin-top:4px;font-size:16.5px;font-weight:700}
+  @media (max-width:560px){.stats{grid-template-columns:repeat(2,1fr)}.asof{text-align:left}}
+  .refresh-row{display:flex;align-items:center;justify-content:space-between;gap:12px;margin-top:16px;flex-wrap:wrap}
+  .refresh-note{font-size:12.5px;color:var(--muted);font-weight:600}
+  button{font-family:inherit;cursor:pointer;min-height:38px}
+  .btn{background:rgba(255,255,255,.05);color:var(--text);border:1px solid var(--line);
+    border-radius:999px;padding:8px 16px;font-size:13px;font-weight:800;display:inline-flex;align-items:center;gap:8px}
+  .btn:hover{background:rgba(255,255,255,.09)}
+  .btn:disabled{opacity:.55;cursor:default}
+  .btn svg{width:14px;height:14px;flex:none}
+  .btn.spinning svg{animation:spin .9s linear infinite}
+  @keyframes spin{to{transform:rotate(360deg)}}
+  @media (prefers-reduced-motion:reduce){.btn.spinning svg{animation:none}}
+
+  /* chart */
+  .chart-head{display:flex;justify-content:space-between;align-items:baseline;gap:12px;flex-wrap:wrap}
+  .chart-tip{font-size:13px;font-weight:700;color:var(--muted);min-height:18px}
+  .chart-tip b{color:var(--text)}
+  .chart-box{margin-top:10px;position:relative}
+  svg.chart{width:100%;height:auto;display:block;touch-action:pan-y}
+  .chart-empty{padding:34px 10px;text-align:center;color:var(--muted);font-size:14px;font-weight:600;line-height:1.6}
+
+  /* signal */
+  .signal{text-align:center;padding:26px 20px 22px}
+  .signal-state{font-size:clamp(34px,8.5vw,50px);font-weight:800;letter-spacing:.01em;line-height:1.05;margin-top:10px}
+  .signal-state.wait{color:var(--amber)}
+  .signal-state.closed{color:var(--muted)}
+  .signal-state.call{color:var(--green)}
+  .signal-state.put{color:var(--red)}
+  .signal-why{margin:12px auto 0;max-width:520px;color:var(--muted);font-size:14.5px;font-weight:600;line-height:1.6}
+  .signal-why b{color:var(--text)}
+  .countdown{margin-top:16px;display:inline-flex;gap:8px;align-items:center;background:rgba(255,255,255,.04);
+    border:1px solid var(--line-soft);border-radius:999px;padding:8px 16px;font-size:13.5px;font-weight:700;color:var(--muted)}
+  .countdown .mono{color:var(--text);font-size:15px}
+  .states{display:grid;grid-template-columns:repeat(4,1fr);gap:10px;margin-top:20px}
+  .state-chip{border:1px solid var(--line-soft);border-radius:12px;padding:11px 6px;text-align:center;
+    font-size:12.5px;font-weight:800;letter-spacing:.03em;color:var(--faint);background:rgba(255,255,255,.02)}
+  .state-chip small{display:block;margin-top:3px;font-size:10.5px;font-weight:600;letter-spacing:0;color:var(--faint)}
+  .state-chip.active-wait{color:var(--amber);border-color:rgba(245,181,68,.45);background:var(--amber-dim)}
+  .state-chip.active-wait small{color:var(--amber);opacity:.85}
+  @media (max-width:560px){.states{grid-template-columns:repeat(2,1fr)}}
+
+  /* honesty / footer */
+  .honest{display:flex;gap:14px}
+  .honest .icon{flex:none;width:38px;height:38px;border-radius:11px;background:var(--amber-dim);
+    border:1px solid rgba(245,181,68,.35);display:flex;align-items:center;justify-content:center}
+  .honest .icon svg{width:19px;height:19px;stroke:var(--amber)}
+  .honest h2{margin:2px 0 6px;font-size:15.5px;font-weight:800}
+  .honest p{margin:0;color:var(--muted);font-size:13.5px;font-weight:600;line-height:1.65}
+  .honest p b{color:var(--text)}
+  .honest p + p{margin-top:8px}
+  footer{margin-top:20px;text-align:center;color:var(--faint);font-size:12px;font-weight:600;line-height:1.7;padding:0 8px}
+  .err{display:none;margin-top:14px;border:1px solid rgba(255,92,108,.4);background:var(--red-dim);
+    color:#ffb3ba;border-radius:12px;padding:12px 14px;font-size:13.5px;font-weight:700;line-height:1.55}
+  .err.on{display:block}
+</style>
+</head>
+<body>
+<main class="wrap">
+
+  <div class="topbar">
+    <div class="brand">
+      <h1>NIFTY 50 <span class="thin">Signal Dashboard</span><span class="badge">PUBLIC VIEW</span></h1>
+      <div class="sub">Live index price · afternoon paper-trading signal</div>
+    </div>
+    <div class="clockbox">
+      <div class="clock mono" id="clock">--:--<span class="sec">:--</span></div>
+      <div class="clockdate" id="clockDate">IST (India)</div>
+      <div class="mkt"><span class="dot" id="mktDot"></span><span id="mktText">Checking market…</span></div>
+    </div>
+  </div>
+
+  <!-- PRICE -->
+  <section class="card" aria-label="NIFTY 50 live price">
+    <div class="card-label">NIFTY 50 · NSE</div>
+    <div class="price-row">
+      <div>
+        <div class="price mono" id="price">—</div>
+        <div class="change" id="change"><span class="flat">Loading live price…</span></div>
+      </div>
+      <div class="asof">
+        <div>Data as of <b id="asOf">—</b></div>
+        <div>Source: Yahoo Finance (^NSEI)</div>
+        <span class="stale" id="staleBadge">STALE DATA</span>
+      </div>
+    </div>
+    <div class="stats">
+      <div class="stat"><div class="k">Day Open</div><div class="v mono" id="stOpen">—</div></div>
+      <div class="stat"><div class="k">Day High</div><div class="v mono up" id="stHigh">—</div></div>
+      <div class="stat"><div class="k">Day Low</div><div class="v mono down" id="stLow">—</div></div>
+      <div class="stat"><div class="k">Prev Close</div><div class="v mono" id="stPrev">—</div></div>
+    </div>
+    <div class="err" id="priceErr"></div>
+    <div class="refresh-row">
+      <div class="refresh-note" id="refreshNote">Auto-refresh every 60 seconds</div>
+      <button class="btn" id="refreshBtn" type="button">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><path d="M21 3v6h-6"/></svg>
+        Refresh now
+      </button>
+    </div>
+  </section>
+
+  <!-- CHART -->
+  <section class="card" aria-label="Today's NIFTY chart">
+    <div class="chart-head">
+      <div class="card-label">Today · 5-minute chart</div>
+      <div class="chart-tip mono" id="chartTip"></div>
+    </div>
+    <div class="chart-box" id="chartBox">
+      <div class="chart-empty" id="chartEmpty">Chart will appear once live data loads.</div>
+    </div>
+  </section>
+
+  <!-- SIGNAL -->
+  <section class="card signal" aria-label="Signal">
+    <div class="card-label">Afternoon Signal · Paper Trading</div>
+    <div class="signal-state closed" id="signalState">—</div>
+    <p class="signal-why" id="signalWhy"></p>
+    <div class="countdown" id="countdown" style="display:none"></div>
+    <div class="states" id="states">
+      <div class="state-chip" data-state="call">BUY CALL<small>model expects up</small></div>
+      <div class="state-chip" data-state="put">BUY PUT<small>model expects down</small></div>
+      <div class="state-chip" data-state="wait">WAIT<small>no clear signal yet</small></div>
+      <div class="state-chip" data-state="notrade">NO TRADE<small>stay out today</small></div>
+    </div>
+  </section>
+
+  <!-- HONEST NOTE -->
+  <section class="card honest" aria-label="Please read">
+    <div class="icon" aria-hidden="true">
+      <svg viewBox="0 0 24 24" fill="none" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 9v4"/><path d="M12 17h.01"/><path d="M10.3 3.9 1.8 18a2 2 0 0 0 1.7 3h17a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0z"/></svg>
+    </div>
+    <div>
+      <h2>Paper trading only — no real money</h2>
+      <p>This is a <b>public, view-only page</b>. It shows the live NIFTY price, but the real model does not run here and no paper record is saved on this page — that stays on the owner's private dashboard. So this page never invents a signal.</p>
+      <p>In backtests the afternoon model was right about <b>61% of the time</b> on confident days, and it was <b>negative after trading costs</b>. That is why it is paper trading only. Nothing here is financial advice — please do not trade real money on this.</p>
+    </div>
+  </section>
+
+  <footer>
+    Market hours 9:15 AM – 3:30 PM IST, Monday–Friday (exchange holidays are not checked).<br/>
+    Price data from Yahoo Finance and may be delayed. If the feed fails, this page says so instead of showing a made-up number.
+  </footer>
+</main>
+
+<script>
+(function(){
+  "use strict";
+  var $ = function(id){ return document.getElementById(id); };
+
+  /* ---------- IST helpers ---------- */
+  var istFmt = new Intl.DateTimeFormat("en-GB",{timeZone:"Asia/Kolkata",weekday:"short",
+    day:"2-digit",month:"short",year:"numeric",hour:"2-digit",minute:"2-digit",second:"2-digit",hour12:false});
+  function istParts(d){
+    var p = {}, parts = istFmt.formatToParts(d || new Date());
+    for (var i=0;i<parts.length;i++) p[parts[i].type] = parts[i].value;
+    return p;
+  }
+  function istNow(){
+    var p = istParts();
+    var wd = {Mon:1,Tue:2,Wed:3,Thu:4,Fri:5,Sat:6,Sun:0}[p.weekday];
+    return { weekday:wd, h:+p.hour%24, m:+p.minute, s:+p.second,
+             mins:(+p.hour%24)*60 + (+p.minute), parts:p };
+  }
+  var OPEN = 9*60+15, SIGNAL = 13*60+30, CLOSE = 15*60+30;
+  function marketState(t){
+    if (t.weekday===0 || t.weekday===6) return "closed";
+    if (t.mins < OPEN || t.mins >= CLOSE) return "closed";
+    return "open";
+  }
+  function fmtTimeIST(epochSec){
+    var p = istParts(new Date(epochSec*1000));
+    var h = +p.hour%24, ap = h>=12 ? "PM":"AM", h12 = h%12===0?12:h%12;
+    return h12 + ":" + p.minute + ":" + p.second + " " + ap + " IST";
+  }
+  function fmtClockShort(epochSec){
+    var p = istParts(new Date(epochSec*1000));
+    var h = +p.hour%24, ap = h>=12 ? "PM":"AM", h12 = h%12===0?12:h%12;
+    return h12 + ":" + p.minute + " " + ap;
+  }
+  function num(n, dec){
+    if (n==null || !isFinite(n)) return "—";
+    return n.toLocaleString("en-IN",{minimumFractionDigits:dec==null?2:dec, maximumFractionDigits:dec==null?2:dec});
+  }
+  function signed(n){
+    if (n==null || !isFinite(n)) return "—";
+    return (n>0?"+":n<0?"−":"") + num(Math.abs(n));
+  }
+
+  /* ---------- clock + signal state (every second) ---------- */
+  var lastDataEpoch = null;   // regularMarketTime from feed
+  var haveData = false;
+
+  function pad(n){ return (n<10?"0":"")+n; }
+  function tick(){
+    var t = istNow(), p = t.parts;
+    $("clock").innerHTML = pad(t.h)+":"+pad(t.m)+'<span class="sec">:'+pad(t.s)+"</span>";
+    $("clockDate").textContent = p.weekday+", "+p.day+" "+p.month+" "+p.year+" · IST";
+    var st = marketState(t);
+    var dot = $("mktDot"), txt = $("mktText");
+    if (st==="open"){ dot.className="dot open"; txt.textContent="MARKET OPEN"; txt.style.color="var(--green)"; }
+    else { dot.className="dot closed"; txt.textContent="MARKET CLOSED"; txt.style.color="var(--muted)"; }
+    renderSignal(t, st);
+    renderStale(t, st);
+  }
+
+  function countdownText(targetMins, t){
+    var diff = targetMins*60 - (t.mins*60 + t.s);
+    if (diff < 0) diff = 0;
+    var h = Math.floor(diff/3600), m = Math.floor(diff%3600/60), s = diff%60;
+    return (h>0 ? h+"h " : "") + pad(m)+"m "+pad(s)+"s";
+  }
+
+  function renderSignal(t, st){
+    var el = $("signalState"), why = $("signalWhy"), cd = $("countdown");
+    var chips = $("states").children;
+    for (var i=0;i<chips.length;i++) chips[i].className = "state-chip";
+    cd.style.display = "none";
+
+    if (st === "closed"){
+      el.textContent = "MARKET CLOSED"; el.className = "signal-state closed";
+      var weekend = (t.weekday===0 || t.weekday===6);
+      why.innerHTML = weekend
+        ? "The market is closed for the weekend. The next signal window is <b>Monday after 1:30 PM IST</b>."
+        : (t.mins < OPEN
+            ? "The market opens at <b>9:15 AM IST</b>. Signals run in the afternoon, after <b>1:30 PM IST</b>."
+            : "The market closed at <b>3:30 PM IST</b>. The next signal window is tomorrow after <b>1:30 PM IST</b>.");
+      if (!weekend && t.mins < OPEN){
+        cd.style.display = "inline-flex";
+        cd.innerHTML = "Market opens in <span class='mono'>"+countdownText(OPEN,t)+"</span>";
+      }
+      return;
+    }
+    // market open
+    el.textContent = "WAIT"; el.className = "signal-state wait";
+    chips[2].className = "state-chip active-wait";
+    if (t.mins < SIGNAL){
+      why.innerHTML = "The model only looks for a signal in the afternoon. Signals run after <b>1:30 PM IST</b> — until then, the honest answer is <b>WAIT</b>.";
+      cd.style.display = "inline-flex";
+      cd.innerHTML = "Signal window opens in <span class='mono'>"+countdownText(SIGNAL,t)+"</span>";
+    } else {
+      why.innerHTML = "The signal window is open, but <b>no live signal is shown on this public page</b> — the model and its paper record stay on the owner's private dashboard. Do not trade on this page.";
+      cd.style.display = "inline-flex";
+      cd.innerHTML = "Market closes in <span class='mono'>"+countdownText(CLOSE,t)+"</span>";
+    }
+  }
+
+  function renderStale(t, st){
+    var badge = $("staleBadge");
+    if (!haveData || !lastDataEpoch){ badge.className="stale"; return; }
+    var ageSec = Math.floor(Date.now()/1000) - lastDataEpoch;
+    if (st==="open" && ageSec > 300){
+      badge.textContent = "STALE DATA · " + Math.floor(ageSec/60) + " min old";
+      badge.className = "stale on";
+    } else if (st!=="open"){
+      badge.textContent = "LAST TRADED PRICE";
+      badge.className = "stale on";
+    } else {
+      badge.className = "stale";
+    }
+  }
+
+  /* ---------- live price fetch ---------- */
+  var YAHOO = "https://query1.finance.yahoo.com/v8/finance/chart/%5ENSEI?interval=5m&range=1d&includePrePost=false";
+  var YAHOO2 = "https://query2.finance.yahoo.com/v8/finance/chart/%5ENSEI?interval=5m&range=1d&includePrePost=false";
+  function sources(){
+    var bust = "&_=" + Date.now();
+    return [
+      { url: YAHOO, wrap:false },
+      { url: "https://api.allorigins.win/raw?url=" + encodeURIComponent(YAHOO) + bust, wrap:false },
+      { url: "https://api.allorigins.win/get?url=" + encodeURIComponent(YAHOO2) + bust, wrap:true },
+      { url: "https://corsproxy.io/?url=" + encodeURIComponent(YAHOO), wrap:false }
+    ];
+  }
+  function fetchWithTimeout(url, ms){
+    return new Promise(function(resolve, reject){
+      var ctrl = ("AbortController" in window) ? new AbortController() : null;
+      var timer = setTimeout(function(){ if(ctrl) ctrl.abort(); reject(new Error("timeout")); }, ms);
+      fetch(url, ctrl ? {signal:ctrl.signal, cache:"no-store"} : {cache:"no-store"})
+        .then(function(r){ clearTimeout(timer); if(!r.ok) throw new Error("HTTP "+r.status); return r.json(); })
+        .then(resolve, function(e){ clearTimeout(timer); reject(e); });
+    });
+  }
+  function trySources(list, i){
+    if (i >= list.length) return Promise.reject(new Error("all sources failed"));
+    var s = list[i];
+    return fetchWithTimeout(s.url, 12000).then(function(json){
+      if (s.wrap){
+        if (!json || !json.contents) throw new Error("empty proxy reply");
+        json = JSON.parse(json.contents);
+      }
+      var res = json && json.chart && json.chart.result && json.chart.result[0];
+      if (!res || !res.meta || res.meta.regularMarketPrice == null) throw new Error("no price in reply");
+      return res;
+    }).catch(function(){ return trySources(list, i+1); });
+  }
+
+  var fetching = false, nextRefreshAt = 0;
+  function loadPrice(manual){
+    if (fetching) return;
+    fetching = true;
+    var btn = $("refreshBtn");
+    btn.disabled = true; btn.classList.add("spinning");
+    if (!haveData) $("refreshNote").textContent = "Loading live price…";
+    trySources(sources(), 0).then(function(res){
+      renderPrice(res);
+      $("priceErr").className = "err";
+    }).catch(function(){
+      if (!haveData){
+        $("price").textContent = "—";
+        $("change").innerHTML = '<span class="flat">Live price unavailable right now</span>';
+        $("chartEmpty") && ($("chartEmpty").textContent = "Chart unavailable — the live data feed could not be reached.");
+      }
+      var e = $("priceErr");
+      e.textContent = haveData
+        ? "Could not refresh just now — showing the last price received. Check the “Data as of” time above."
+        : "Live price could not be loaded. This page will not show a made-up number — please tap Refresh now, or try again in a minute.";
+      e.className = "err on";
+    }).then(function(){
+      fetching = false;
+      btn.disabled = false; btn.classList.remove("spinning");
+      nextRefreshAt = Date.now() + 60000;
+    });
+  }
+
+  function renderPrice(res){
+    var meta = res.meta;
+    var price = meta.regularMarketPrice;
+    var prev = (meta.chartPreviousClose != null ? meta.chartPreviousClose : meta.previousClose);
+    var chg = (prev != null) ? price - prev : null;
+    var pct = (prev) ? (chg/prev)*100 : null;
+    haveData = true;
+    lastDataEpoch = meta.regularMarketTime || null;
+
+    var whole = Math.floor(price), dec = Math.round((price-whole)*100);
+    if (dec===100){ whole+=1; dec=0; }
+    $("price").innerHTML = whole.toLocaleString("en-IN") + '<span class="dec">.'+pad(dec)+"</span>";
+
+    var dir = chg==null ? "flat" : chg>0.005 ? "up" : chg<-0.005 ? "down" : "flat";
+    var arrow = dir==="up" ? "▲" : dir==="down" ? "▼" : "■";
+    $("change").innerHTML =
+      '<span class="'+dir+'">'+arrow+" "+signed(chg)+" pts</span>"+
+      '<span class="pill mono '+dir+'">'+(pct==null?"—":signed(pct)+"%")+"</span>"+
+      '<span class="flat" style="font-size:13px;font-weight:600">today</span>';
+
+    $("asOf").textContent = lastDataEpoch ? fmtTimeIST(lastDataEpoch) : "—";
+
+    var ts = res.timestamp || [];
+    var q = (res.indicators && res.indicators.quote && res.indicators.quote[0]) || {};
+    var closes = q.close || [], opens = q.open || [];
+    var dayOpen = null;
+    for (var i=0;i<opens.length;i++){ if (opens[i]!=null){ dayOpen = opens[i]; break; } }
+    $("stOpen").textContent = num(dayOpen);
+    $("stHigh").textContent = num(meta.regularMarketDayHigh);
+    $("stLow").textContent  = num(meta.regularMarketDayLow);
+    $("stPrev").textContent = num(prev);
+
+    drawChart(ts, closes, prev, dir);
+    tick();
+  }
+
+  /* ---------- chart (hand-drawn SVG, no library) ---------- */
+  var chartPts = [];
+  function drawChart(ts, closes, prev, dir){
+    var pts = [];
+    for (var i=0;i<ts.length;i++){
+      if (closes[i]!=null && isFinite(closes[i])) pts.push({t:ts[i], v:closes[i]});
+    }
+    chartPts = pts;
+    var box = $("chartBox");
+    if (pts.length < 2){
+      box.innerHTML = '<div class="chart-empty">Not enough data points for today\'s chart yet.</div>';
+      return;
+    }
+    var W=820, H=260, padL=8, padR=64, padT=14, padB=26;
+    var min=Infinity, max=-Infinity;
+    pts.forEach(function(p){ if(p.v<min)min=p.v; if(p.v>max)max=p.v; });
+    if (prev!=null){ min=Math.min(min,prev); max=Math.max(max,prev); }
+    var span = (max-min) || 1; min -= span*0.08; max += span*0.08;
+    var t0 = pts[0].t, t1 = Math.max(pts[pts.length-1].t, t0+60);
+    // extend x-axis to market close when we know the session start
+    var sessionEnd = t0 + (CLOSE-OPEN)*60;
+    if (sessionEnd > t1 && sessionEnd - t0 < 8*3600) t1 = sessionEnd;
+    function X(t){ return padL + (t-t0)/(t1-t0)*(W-padL-padR); }
+    function Y(v){ return padT + (max-v)/(max-min)*(H-padT-padB); }
+    var color = dir==="down" ? "#ff5c6c" : dir==="up" ? "#2bd98a" : "#8a96a8";
+    var line = "", area = "";
+    pts.forEach(function(p,i){
+      var x=X(p.t).toFixed(1), y=Y(p.v).toFixed(1);
+      line += (i===0?"M":"L")+x+" "+y+" ";
+    });
+    area = line + "L"+X(pts[pts.length-1].t).toFixed(1)+" "+(H-padB)+" L"+X(pts[0].t).toFixed(1)+" "+(H-padB)+" Z";
+    var last = pts[pts.length-1];
+    var gridVals = [max-(max-min)*0.02, (max+min)/2, min+(max-min)*0.02];
+    var s = '<svg class="chart" id="chartSvg" viewBox="0 0 '+W+" "+H+'" role="img" aria-label="NIFTY 50 intraday line chart">';
+    s += '<defs><linearGradient id="fill" x1="0" y1="0" x2="0" y2="1">'
+       + '<stop offset="0%" stop-color="'+color+'" stop-opacity="0.28"/>'
+       + '<stop offset="100%" stop-color="'+color+'" stop-opacity="0"/></linearGradient></defs>';
+    gridVals.forEach(function(v){
+      s += '<line x1="'+padL+'" x2="'+(W-padR)+'" y1="'+Y(v)+'" y2="'+Y(v)+'" stroke="#1a2230" stroke-width="1"/>'
+         + '<text x="'+(W-padR+8)+'" y="'+(Y(v)+4)+'" fill="#5d6a7d" font-size="12" font-weight="600" font-family="JetBrains Mono,monospace">'+num(v,0)+"</text>";
+    });
+    if (prev!=null){
+      s += '<line x1="'+padL+'" x2="'+(W-padR)+'" y1="'+Y(prev)+'" y2="'+Y(prev)+'" stroke="#5d6a7d" stroke-width="1" stroke-dasharray="5 5"/>'
+         + '<text x="'+(padL+2)+'" y="'+(Y(prev)-6)+'" fill="#8a96a8" font-size="11.5" font-weight="700">Prev close '+num(prev,0)+"</text>";
+    }
+    s += '<path d="'+area+'" fill="url(#fill)"/>';
+    s += '<path d="'+line+'" fill="none" stroke="'+color+'" stroke-width="2.4" stroke-linejoin="round" stroke-linecap="round"/>';
+    s += '<circle cx="'+X(last.t)+'" cy="'+Y(last.v)+'" r="4" fill="'+color+'" stroke="#0a0d12" stroke-width="2"/>';
+    s += '<g id="hoverG" style="display:none"><line id="hoverLine" y1="'+padT+'" y2="'+(H-padB)+'" stroke="#8a96a8" stroke-width="1" stroke-dasharray="3 3"/>'
+       + '<circle id="hoverDot" r="4.5" fill="#edf1f7" stroke="#0a0d12" stroke-width="2"/></g>';
+    // time labels: open, midday, close
+    [[t0,"9:15 AM"],[t0+ (13*60+30-OPEN)*60,"1:30 PM"],[t0+(CLOSE-OPEN)*60,"3:30 PM"]].forEach(function(lab){
+      if (lab[0] > t1) return;
+      var anchor = lab[0]===t0 ? "start" : "middle";
+      s += '<text x="'+X(lab[0])+'" y="'+(H-6)+'" fill="#5d6a7d" font-size="11.5" font-weight="600" text-anchor="'+anchor+'">'+lab[1]+"</text>";
+    });
+    s += "</svg>";
+    box.innerHTML = s;
+
+    var svg = $("chartSvg"), tip = $("chartTip");
+    tip.innerHTML = "Last <b>"+num(last.v)+"</b> · "+fmtClockShort(last.t);
+    function onMove(ev){
+      var rect = svg.getBoundingClientRect();
+      var clientX = ev.touches ? ev.touches[0].clientX : ev.clientX;
+      var x = (clientX-rect.left)/rect.width*W;
+      var best=null, bd=1e18;
+      pts.forEach(function(p){ var d=Math.abs(X(p.t)-x); if(d<bd){bd=d;best=p;} });
+      if (!best) return;
+      var g=$("hoverG"), hl=$("hoverLine"), hd=$("hoverDot");
+      g.style.display="block";
+      hl.setAttribute("x1",X(best.t)); hl.setAttribute("x2",X(best.t));
+      hd.setAttribute("cx",X(best.t)); hd.setAttribute("cy",Y(best.v));
+      tip.innerHTML = "<b>"+num(best.v)+"</b> · "+fmtClockShort(best.t);
+    }
+    svg.addEventListener("pointermove", onMove);
+    svg.addEventListener("pointerdown", onMove);
+    svg.addEventListener("pointerleave", function(){
+      var g=$("hoverG"); if(g) g.style.display="none";
+      tip.innerHTML = "Last <b>"+num(last.v)+"</b> · "+fmtClockShort(last.t);
+    });
+  }
+
+  /* ---------- refresh loop ---------- */
+  $("refreshBtn").addEventListener("click", function(){ loadPrice(true); });
+  setInterval(function(){
+    if (!fetching && nextRefreshAt && Date.now() >= nextRefreshAt) loadPrice(false);
+    if (nextRefreshAt){
+      var sec = Math.max(0, Math.round((nextRefreshAt-Date.now())/1000));
+      $("refreshNote").textContent = fetching ? "Refreshing…" :
+        "Auto-refresh every 60 seconds · next in " + sec + "s";
+    }
+  }, 1000);
+  document.addEventListener("visibilitychange", function(){
+    if (!document.hidden && nextRefreshAt && Date.now() >= nextRefreshAt) loadPrice(false);
+  });
+
+  tick();
+  setInterval(tick, 1000);
+  loadPrice(false);
+})();
+</script>
+</body>
+</html>

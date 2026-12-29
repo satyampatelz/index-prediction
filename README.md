@@ -134,3 +134,160 @@ versions, kept for comparison.
       auction, GIFT snapshots, option-chain snapshots
 - [ ] Better 5-day / intraday models
 - [ ] Premium dashboard showing all three indices and timeframes
+
+## Intraday indicator (paper only)
+
+`intraday_signal.py` is a live intraday indicator for the next
+20 minutes. It looks at the last completed 5-minute candle and
+prints one of three things in simple Hinglish: **LO** (paper trade
+worth taking, with direction), **RUKO** (too early, look after
+13:30), or **MAT LO** (signal too weak, skip). Paper only — no
+login, no broker, no orders, no real money.
+
+Run it (one command, during market hours 9:15–15:30 IST, Mon–Fri):
+
+```bash
+.venv/bin/python intraday_signal.py --live
+```
+
+Modes:
+
+```bash
+.venv/bin/python intraday_signal.py --once              # one signal now
+.venv/bin/python intraday_signal.py --live              # poll every 5 min
+.venv/bin/python intraday_signal.py --replay 2026-12-28 # old day, bar by bar
+.venv/bin/python intraday_signal.py --backtest          # walk-forward summary
+.venv/bin/python intraday_signal.py --check             # fill paper-log outcomes
+.venv/bin/python intraday_signal.py --selftest          # no-lookahead check
+```
+
+LO signals are appended to `data/paper_signals.csv` (append-only;
+outcomes are filled in later by `--check`, signal columns are never
+changed). A signal looks like this (real output, 28 Dec 2026):
+
+```
+NIFTY: LO (upar) - CALL lo: 25350 CE
+  Entry: 25334.90 (15:10 par)
+  Target: 25378.90 (+44 points direction me)
+  Stoploss: 25312.90 (22 points ulta gaya to band)
+  Exit by: 15:30 (max 20 min, iske baad band kar do)
+  Option (paper): CALL lo: 25350 CE (ATM strike - spot 25334.90 ke sabse paas wala 50-point strike)
+  Premium andaaz (ESTIMATE, delta ~0.5 maan kar): target laga to premium ~+22 points (~Rs 1,430 per lot), SL laga to premium ~-11 points (~Rs 715 per lot); lot size 65 (Dec 2026 NSE lot file se, badal sakta hai). Ye andaaz hai - asal premium IV/theta se alag hoga.
+  Live premium price nahi hai (live option chain nahi hai), isliye premium ka price nahi dikha raha - sirf upar wala andaaz move hai.
+  Theta note: aaj expiry nahi hai (weekly expiry Tuesday), phir bhi time beetne se premium dheere-dheere ghatta hai - 20 min me band karna yaad rakho.
+  Chance: 65% (upar jaane ka model andaaz, guarantee nahi) (65% par cap hai ...)
+  Predicted move: ~22 points (8.7bp, move model se; target = 2x, stoploss = 1x)
+```
+
+CALL / PUT: an up LO signal says **CALL** (`25350 CE`), a down LO
+signal says **PUT** (`25350 PE`). The strike is ATM — the nearest
+50-point strike to spot. MAT LO and RUKO never show a call/put.
+The premium numbers are only a delta ~0.5 **estimate** (premium
+target gain ≈ 0.5 × index target points, premium stoploss loss
+≈ 0.5 × index stoploss points, rupees per lot at lot size 65,
+the December 2026 NSE lot size — lot sizes change, so check
+before any real use). No live option chain is available, so no
+premium price is invented; if `record_data.py` saved an
+option-chain snapshot stamped the same day, the ATM premium from
+that snapshot is shown with its source/time instead. On expiry
+day (NIFTY weekly expiry is Tuesday; a holiday can shift it,
+which this code cannot know) a strong warning is printed:
+premium melts fast in the afternoon (theta), so the premium can
+fall even when the index moves the right way. Non-expiry days get
+a mild theta note. Paper only — no orders, no real money. The
+paper log also records `option_type` (CE/PE), `strike`, and a
+`premium_est_points` outcome (0.5 × index points, estimate only);
+old log rows are preserved when the new columns are added.
+
+How it works: ExtraTrees averaged over 5 seeds, 61 features
+(53 rich intraday features + 8 move-size features), trained on the
+last ~55 trading days strictly before the signal day (no lookahead;
+`--selftest` proves features do not change when future data is cut
+off). Target = 2.0x and stoploss = 1.0x the predicted |move| for
+the next 20 minutes (a second ExtraTrees regressor, clipped to
+5–15bp), with a hard 20-minute time exit. Displayed chance is
+capped at 65% because calibration testing showed stated 65–70%
+was right only ~54% of the time — treat the cap as about 60%.
+
+### Honest numbers
+
+Final config was chosen over 7 improvement rounds with all tuning
+on validation days and one final test (26 test days,
+19 Nov – 28 Dec 2026, purged walk-forward, afternoon signals
+at/after 13:30 with chance >= 55%):
+
+- NIFTY: 306 signals, confident direction **61.4%** correct,
+  gross **+2.1bp** per signal with target/stoploss/time exits,
+  net **+0.12bp** after a tiny 2bp round-trip cost, and
+  **-2.88bp** after a more realistic 5bp cost. In plain words:
+  about break-even before real costs, negative after them.
+- Target rarely hits: of the 306 test signals, 20 hit target,
+  78 hit stoploss and 208 exited on time. The 20-minute time
+  exit is the normal exit.
+- Live data delay is **unverified**: bars come from the public
+  Yahoo Finance chart API, and how fresh they are during market
+  hours has not been measured yet. A delayed feed would make
+  live results worse than the backtest.
+
+Tested and **rejected** (did not win out-of-sample, so not used):
+morning signals before 13:30 (anti-predictive — the indicator
+never says LO in the morning), Bank NIFTY signals
+(anti-predictive, ~44–47% confident accuracy; used only as an
+input feature), Sensex signals (55.2% confident, gross +0.23bp,
+net negative after costs — shown for information only as
+"sirf jaankari, signal band", never LO), and expiry/day-of-week
+features (made test results worse). Only NIFTY after 13:30 can
+say LO.
+
+### Recording data that disappears
+
+Some useful data is not archived anywhere free (1-minute bars,
+option-chain snapshots, pre-open prices, bulk/block deals), so
+`record_data.py` copies it every day into `data/recorded/`:
+
+```bash
+.venv/bin/python record_data.py   # run daily, ideally ~15:40 IST
+```
+
+See [RECORDER_NOTES.md](RECORDER_NOTES.md) for the schedule and
+exactly what is saved. Paper tracking only — this is a learning
+project, not financial advice.
+
+## Public website and Oracle server deploy
+
+`website/index.html` is the public NIFTY Signal Dashboard page in
+English: live price, day high/low, day chart, IST clock with
+seconds, and an honest WAIT / MARKET CLOSED signal card. The real
+model does not run on this page and no paper record is saved there,
+so it never invents a signal.
+
+To put it on an Oracle Cloud server (Ubuntu), SSH into the server
+and run:
+
+```bash
+git clone https://github.com/satyampatelz/index-prediction.git
+cd index-prediction
+sudo apt update && sudo apt install -y nginx
+sudo cp website/index.html /var/www/html/index.html
+sudo systemctl enable --now nginx
+```
+
+Then open `http://YOUR_SERVER_PUBLIC_IP/` in a browser. If the
+page does not open, allow port 80 in the Oracle console
+(VCN > Security Lists > Ingress Rules: source 0.0.0.0/0, TCP,
+destination port 80) and on the server itself:
+
+```bash
+sudo iptables -I INPUT -p tcp --dport 80 -j ACCEPT
+```
+
+To run the paper indicator on the same server:
+
+```bash
+cd index-prediction
+python3 -m venv .venv
+.venv/bin/pip install -r requirements.txt
+.venv/bin/python intraday_signal.py --live
+```
+
+Paper only. No broker login, no orders, no real money.
