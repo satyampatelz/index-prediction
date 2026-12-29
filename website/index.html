@@ -377,6 +377,9 @@
       el.className = "signal-state " +
         (trade.direction === "neeche" ? "put" : "call");
       why.textContent = (state.hold_reason || state.message || "") +
+        (state.stuck_warning
+          ? " Market stuck lag raha hai — sideways market me premium time se ghatta hai (theta)."
+          : "") +
         " Paper only — robot notes it, no real money.";
       var current = lastPrice != null ? lastPrice : state.current_price;
       var sign = trade.direction === "neeche" ? -1 : 1;
@@ -404,6 +407,8 @@
           : state.model_chance_pct == null ? null
           : state.model_chance_pct + "% (" + trade.direction + ")");
       if (state.price_stale) signalStat(details, "Price", "STALE");
+      if (state.stuck_warning)
+        signalStat(details, "Market", "STUCK / sideways");
     } else {
       el.textContent = "ROBOT WAITING";
       el.className = "signal-state wait";
@@ -425,7 +430,7 @@
       }
     }
     meta.textContent = "Paper robot: LO par entry, phir HOLD, " +
-      "target / stoploss / model-exit / 60 min par EXIT. Total trades: " +
+      "target / stoploss / model-exit / stuck / 60 min par EXIT. Total trades: " +
       (summary.total_trades || 0) + " · net after cost: " +
       signed(summary.net_points_after_cost || 0) +
       " points. Not investment advice.";

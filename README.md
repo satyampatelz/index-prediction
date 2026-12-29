@@ -271,6 +271,11 @@ Rules:
   trade's direction falls **below 45%** — the robot exits
   immediately without waiting for the hour. A stale/missing model
   reading never causes an exit; the state marks it stale.
+- **Stuck exit:** after 25 minutes, if price has moved less than
+  25% of the way to target (market stuck sideways) and model chance
+  is below 55%, the robot exits — time is being wasted and option
+  premium decays with time (theta). Chance 55% or above keeps
+  holding; a stale model reading never triggers this exit.
 - Price checks every 60 seconds; a price older than 3 minutes is
   stale and cannot trigger target/stoploss exits.
 - State survives restart (`data/robot_state.json`); finished trades
@@ -333,7 +338,7 @@ It sets up, all in IST, Mon–Fri:
 |---|---|
 | 09:05 / 15:40 / 19:30 | `record_data.py` — data nobody archives |
 | 09:16 | `intraday_signal.py --live` — paper signal, polls every 5 min |
-| 09:16 | `robot_trader.py --live` — paper robot: LO entry, HOLD, target/stoploss/model-exit/60-min EXIT |
+| 09:16 | `robot_trader.py --live` — paper robot: LO entry, HOLD, target/stoploss/model-exit/stuck/60-min EXIT |
 | 16:05 | `daily_prediction.py` — tomorrow / 5-day prediction, yesterday checked sahi/galat |
 | 20:00 | Backup of `data/recorded/` + paper/daily logs to `/opt/index-prediction-backups/` (same disk, 14-day rotation; off-server backup is not included) |
 | every 15 min | Auto-pull latest `main` from GitHub (`data/` untouched) |

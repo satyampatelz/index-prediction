@@ -24,6 +24,11 @@ Rules (constants neeche, sab paper):
     ulta LO aaye, ya trade ki direction ka chance 45% se neeche
     gir jaye (model-exit). Model reading stale/missing ho to
     us par exit nahi hota.
+  - Stuck exit: 25 minute baad bhi price target ki taraf 25% se
+    kam badha ho (market ek jagah atka hai, sideways) aur model
+    chance 55% se neeche ho, to exit - market stuck hai, time
+    waste ho raha hai aur option premium time se ghatta hai
+    (theta). Chance 55% ya upar ho to HOLD jaari rehta hai.
   - Din me max 3 trade, exit ke baad 10 minute cooldown,
     14:30 IST ke baad nayi entry nahi (poora 1 ghanta hold
     15:30 se pehle mumkin hona chahiye).
@@ -74,6 +79,9 @@ MARKET_OPEN = dtime(9, 15)
 MARKET_CLOSE = dtime(15, 30)
 SIGNAL_FRESH_MINUTES = 6     # poll isse purana -> entry nahi
 MODEL_EXIT_CHANCE = 45.0     # direction chance isse neeche -> model-exit
+STUCK_AFTER_MIN = 25         # itne minute baad stuck check shuru
+STUCK_PROGRESS_FRAC = 0.25   # target ki taraf isse kam progress = stuck
+STUCK_CHANCE_BELOW = 55.0    # aur chance isse neeche ho tabhi stuck-exit
 PRICE_STALE_MINUTES = 3      # price isse purana -> stale, exit nahi
 TICK_SECONDS = 60            # har 60 second me check
 COST_BP = 5.0                # round-trip cost andaaz: 5bp (0.05%)
@@ -188,6 +196,8 @@ def default_state():
         "model_decision": None,
         "model_poll_time": None,
         "model_stale": False,
+        "progress_frac": None,
+        "stuck_warning": False,
         "paper_only": True,
     }
 
@@ -317,6 +327,8 @@ def _exit_trade(state, now, exit_price, reason, price_stale=False):
     state["last_exit_at"] = iso(now)
     state["hold_reason"] = None
     state["minutes_left"] = None
+    state["progress_frac"] = None
+    state["stuck_warning"] = False
     state["price_stale"] = bool(price_stale)
     state["message"] = (
         f"EXIT ({reason}) {exit_price:,.2f} par, "
@@ -423,14 +435,47 @@ def tick(state, now, signal, price, price_time):
             if is_new_poll and (opposite_lo or chance_fell):
                 reason = "model-exit"
 
+        # Stuck check: market ek jagah atka hai to premium time se
+        # ghatta hai (theta), time waste hai. 25 min baad progress
+        # target ki taraf 25% se kam + chance 55% se neeche = exit.
+        # Chance 55%+ ho to HOLD; stale model/price par exit nahi.
+        progress_frac = None
+        if price is not None and not price_stale:
+            sign = _direction_sign(trade["direction"])
+            distance = abs(trade["target"] - trade["entry_price"])
+            if distance > 0:
+                progress_frac = (sign * (price - trade["entry_price"])
+                                 / distance)
+        state["progress_frac"] = (round(progress_frac, 3)
+                                  if progress_frac is not None else None)
+        state["stuck_warning"] = bool(
+            held_min >= STUCK_AFTER_MIN
+            and progress_frac is not None
+            and progress_frac < STUCK_PROGRESS_FRAC)
+        if (reason is None and state["stuck_warning"] and model_fresh
+                and model_chance is not None
+                and model_chance < STUCK_CHANCE_BELOW):
+            reason = "stuck"
+
         if reason:
             completed, event = _exit_trade(
                 state, now, exit_price, reason, price_stale=price_stale)
             events.append(event)
+            if reason == "stuck":
+                events.append(
+                    "ROBOT: market stuck hai, time waste ho raha tha - "
+                    "premium time se ghatta hai, isliye bahar aa gaye.")
             return state, events, completed
 
         # HOLD: wajah saaf likho taaki website par dikhe.
-        if state.get("model_stale"):
+        if state.get("stuck_warning"):
+            model_text = ("market stuck lag raha hai (progress kam hai), "
+                          + (f"model chance {trade['direction']} "
+                             f"{state['model_chance_pct']:.0f}% hai isliye HOLD"
+                             if state.get("model_chance_pct") is not None
+                             and not state.get("model_stale")
+                             else "model reading purani hai, us par exit nahi"))
+        elif state.get("model_stale"):
             model_text = "model reading purani hai, us par exit nahi"
         elif state.get("model_chance_pct") is not None:
             model_text = (f"model chance {trade['direction']} "
@@ -461,6 +506,8 @@ def tick(state, now, signal, price, price_time):
     state["trade"] = None
     state["minutes_left"] = None
     state["hold_reason"] = None
+    state["progress_frac"] = None
+    state["stuck_warning"] = False
 
     def wait(message):
         state["message"] = message

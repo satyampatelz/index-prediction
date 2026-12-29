@@ -219,6 +219,55 @@ class RobotTickTest(unittest.TestCase):
             matlo_signal("13:45:45", "upar", 52.0), 25302.0, now)
         self.assertEqual(state["status"], "IDLE")
 
+    def test_stuck_exit_after_25min_low_progress_low_chance(self):
+        state = self.enter()
+        now = at(14, 2)  # 26 min in trade, progress 5/44 = 11%
+        sig = matlo_signal("14:00:45", "upar", 50.0)
+        state, events, done = robot.tick(state, now, sig, 25305.0, now)
+        self.assertEqual(state["status"], "IDLE")
+        self.assertEqual(done["exit_reason"], "stuck")
+        self.assertTrue(any("market stuck hai, time waste" in e
+                            for e in events))
+
+    def test_stuck_no_exit_if_progress_enough(self):
+        state = self.enter()
+        now = at(14, 2)  # progress 15/44 = 34% >= 25%
+        sig = matlo_signal("14:00:45", "upar", 50.0)
+        state, _, done = robot.tick(state, now, sig, 25315.0, now)
+        self.assertEqual(state["status"], "IN_TRADE")
+        self.assertIsNone(done)
+        self.assertFalse(state["stuck_warning"])
+
+    def test_stuck_no_exit_if_chance_55_or_above(self):
+        state = self.enter()
+        now = at(14, 2)  # low progress but chance 58% keeps holding
+        sig = matlo_signal("14:00:45", "upar", 58.0)
+        state, _, done = robot.tick(state, now, sig, 25305.0, now)
+        self.assertEqual(state["status"], "IN_TRADE")
+        self.assertIsNone(done)
+        self.assertTrue(state["stuck_warning"])
+        self.assertIn("market stuck lag raha hai", state["hold_reason"])
+
+    def test_stuck_no_exit_before_25min(self):
+        state = self.enter()
+        now = at(13, 56)  # only 20 min in trade
+        sig = matlo_signal("13:55:45", "upar", 50.0)
+        state, _, done = robot.tick(state, now, sig, 25305.0, now)
+        self.assertEqual(state["status"], "IN_TRADE")
+        self.assertIsNone(done)
+        self.assertFalse(state["stuck_warning"])
+
+    def test_stuck_stale_model_reading_does_not_exit(self):
+        state = self.enter()
+        now = at(14, 2)
+        # Poll 27 minutes old: stale model reading, no stuck-exit
+        sig = matlo_signal("13:35:45", "upar", 50.0)
+        state, _, done = robot.tick(state, now, sig, 25305.0, now)
+        self.assertEqual(state["status"], "IN_TRADE")
+        self.assertIsNone(done)
+        self.assertTrue(state["model_stale"])
+        self.assertTrue(state["stuck_warning"])
+
     def test_model_chance_helper(self):
         sig = {"direction": "neeche", "chance_pct": 58.0}
         self.assertEqual(

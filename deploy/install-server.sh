@@ -217,7 +217,7 @@ EOS
 # beech-trade me bhi safe hai: naya process wahi trade sambhalta hai.
 cat > /etc/systemd/system/index-prediction-robot.service <<EOS
 [Unit]
-Description=Index Prediction paper robot (LO entry, HOLD, target/stoploss/model-exit/60min EXIT; paper only)
+Description=Index Prediction paper robot (LO entry, HOLD, target/stoploss/model-exit/stuck/60min EXIT; paper only)
 After=network-online.target
 Wants=network-online.target
 
@@ -388,6 +388,6 @@ echo "APIs: /api/nifty /api/daily /api/health /api/signal /api/robot"
 echo "Recorder: 09:05, 15:40, 19:30 IST Mon-Fri"
 echo "Daily prediction: 16:05 IST Mon-Fri (first run at next 16:05)"
 echo "Intraday paper signal: 09:16 IST Mon-Fri"
-echo "Paper robot: 09:16 IST Mon-Fri (LO entry, HOLD, target/stoploss/model-exit/60min EXIT)"
+echo "Paper robot: 09:16 IST Mon-Fri (LO entry, HOLD, target/stoploss/model-exit/stuck/60min EXIT)"
 echo "Backup: 20:00 IST Mon-Fri to /opt/index-prediction-backups (same disk, 14-day rotation)"
 echo "Auto-update: every 15 min from GitHub main (data/ untouched)"
