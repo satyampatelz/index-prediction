@@ -8,12 +8,15 @@
 #   - clones/pulls satyampatelz/index-prediction to /opt/index-prediction
 #   - Python venv + requirements
 #   - systemd: index-prediction-api (server/api_server.py, port 18093),
-#     index-prediction-live + timer (intraday paper signal 09:16 IST)
+#     index-prediction-live + timer (intraday paper signal 09:16 IST),
+#     index-prediction-robot + timer (paper robot 09:16 IST, max
+#     60-min hold + model-exit; state persisted, restart mid-trade is safe)
 #   - cron (IST): recorder 09:05/15:40/19:30, daily prediction 16:05,
-#     backup 20:00, auto-pull every 15 min (restarts the API service
-#     when server/api_server.py changes)
+#     backup 20:00, auto-pull every 15 min (restarts API/robot
+#     services when their code changes; robot state is persisted)
 #   - Caddy: rewrites ONLY the indexprediction.duckdns.org block.
-#     /api/nifty, /api/daily, /api/health, /api/signal -> 127.0.0.1:18093
+#     /api/nifty, /api/daily, /api/health, /api/signal, /api/robot
+#     -> 127.0.0.1:18093
 #     (all public by the owner's choice; the dashboard shows the
 #     signal and he notes it himself). Everything else file_server.
 #   - backs up the Caddyfile, validates, verifies all 4 sites +
@@ -60,7 +63,7 @@ fi
 HEAD="$(git -C "$APP_DIR" rev-parse --short HEAD)"
 echo "Repo at $APP_DIR, head $HEAD"
 for f in website/index.html server/api_server.py intraday_signal.py \
-         record_data.py daily_prediction.py model_v3.py; do
+         record_data.py daily_prediction.py model_v3.py robot_trader.py; do
   [ -f "$APP_DIR/$f" ] || { echo "ERROR: $f missing"; exit 1; }
 done
 
@@ -77,7 +80,7 @@ fi
 
 mkdir -p "$APP_DIR/data/recorded" /opt/index-prediction-backups
 touch "$APP_DIR/data/recorder.log" "$APP_DIR/data/intraday.log" \
-      "$APP_DIR/data/daily.log"
+      "$APP_DIR/data/daily.log" "$APP_DIR/data/robot.log"
 chown -R indexpred:indexpred "$APP_DIR" /opt/index-prediction-backups
 chmod 755 "$APP_DIR" "$APP_DIR/website"
 chmod 644 "$APP_DIR/website/index.html"
@@ -109,6 +112,12 @@ if echo "$CHANGED" | grep -qx "server/api_server.py"; then
   systemctl restart index-prediction-api.service
   echo "$(date -Is) api_server.py changed, API service restarted"
 fi
+if echo "$CHANGED" | grep -qx "robot_trader.py"; then
+  # Robot state data/robot_state.json me persisted hai, isliye
+  # beech-trade restart safe hai: naya process trade sambhal lega.
+  systemctl restart index-prediction-robot.service || true
+  echo "$(date -Is) robot_trader.py changed, robot service restarted"
+fi
 echo "$(date -Is) updated to $(git rev-parse --short HEAD)"
 EOS
 chmod 755 /usr/local/bin/index-prediction-update.sh
@@ -125,7 +134,8 @@ mkdir -p "$BACKUP_DIR"
 STAMP="$(date +%Y%m%d-%H%M%S)"
 ITEMS=()
 for item in data/recorded data/paper_signals.csv data/daily_log.json \
-            data/daily_predictions.json; do
+            data/daily_predictions.json data/robot_state.json \
+            data/robot_trades.csv; do
   [ -e "$APP_DIR/$item" ] && ITEMS+=("$item")
 done
 if [ "${#ITEMS[@]}" -eq 0 ]; then
@@ -202,14 +212,50 @@ Unit=index-prediction-live.service
 [Install]
 WantedBy=timers.target
 EOS
+# --- systemd: paper robot + 09:16 IST timer ---
+# Robot state data/robot_state.json me persisted hai, isliye restart
+# beech-trade me bhi safe hai: naya process wahi trade sambhalta hai.
+cat > /etc/systemd/system/index-prediction-robot.service <<EOS
+[Unit]
+Description=Index Prediction paper robot (LO entry, HOLD, target/stoploss/model-exit/60min EXIT; paper only)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=indexpred
+WorkingDirectory=$APP_DIR
+ExecStart=$APP_DIR/.venv/bin/python robot_trader.py --live
+StandardOutput=append:$APP_DIR/data/robot.log
+StandardError=append:$APP_DIR/data/robot.log
+Restart=no
+
+[Install]
+WantedBy=multi-user.target
+EOS
+cat > /etc/systemd/system/index-prediction-robot.timer <<'EOS'
+[Unit]
+Description=Start Index Prediction paper robot at 09:16 IST Mon-Fri
+
+[Timer]
+OnCalendar=Mon..Fri 09:16 Asia/Kolkata
+Persistent=false
+Unit=index-prediction-robot.service
+
+[Install]
+WantedBy=timers.target
+EOS
 systemctl daemon-reload
 systemctl enable index-prediction-api.service >/dev/null 2>&1 || true
 systemctl restart index-prediction-api.service
 systemctl enable --now index-prediction-live.timer >/dev/null 2>&1 || \
   systemctl enable index-prediction-live.timer
+systemctl enable --now index-prediction-robot.timer >/dev/null 2>&1 || \
+  systemctl enable index-prediction-robot.timer
 sleep 2
 echo "API service: $(systemctl is-active index-prediction-api.service)"
 echo "Live timer: $(systemctl is-enabled index-prediction-live.timer) / $(systemctl is-active index-prediction-live.timer)"
+echo "Robot timer: $(systemctl is-enabled index-prediction-robot.timer) / $(systemctl is-active index-prediction-robot.timer)"
 
 # Verify the API locally before touching Caddy
 curl -s --max-time 15 "http://127.0.0.1:${API_PORT}/api/health" \
@@ -227,8 +273,15 @@ if [ "$IST_DOW" -le 5 ] && [ "$IST_HM" -ge 0915 ] && [ "$IST_HM" -lt 1520 ]; the
     sleep 3
     echo "Live signal started now (market open): $(systemctl is-active index-prediction-live.service)"
   fi
+  if systemctl is-active --quiet index-prediction-robot.service; then
+    echo "Paper robot already running for today"
+  else
+    systemctl start index-prediction-robot.service
+    sleep 3
+    echo "Paper robot started now (market open): $(systemctl is-active index-prediction-robot.service)"
+  fi
 else
-  echo "Market closed now (IST $(TZ=Asia/Kolkata date '+%a %H:%M')); live signal starts next trading day 09:16 IST"
+  echo "Market closed now (IST $(TZ=Asia/Kolkata date '+%a %H:%M')); live signal + robot start next trading day 09:16 IST"
 fi
 
 # --- Caddy: rewrite ONLY our site block; backup/validate/rollback ---
@@ -270,6 +323,9 @@ block = [
     f"\t\treverse_proxy 127.0.0.1:{port}",
     "\t}",
     "\thandle /api/signal {",
+    f"\t\treverse_proxy 127.0.0.1:{port}",
+    "\t}",
+    "\thandle /api/robot {",
     f"\t\treverse_proxy 127.0.0.1:{port}",
     "\t}",
     "\thandle {",
@@ -314,7 +370,7 @@ done
 API_CODE="$(curl -s -o /tmp/api-nifty.json -w '%{http_code}' --max-time 20 "https://${DOMAIN}/api/nifty" || echo 000)"
 PRICE="$(python3 -c 'import json; d=json.load(open("/tmp/api-nifty.json")); print(d["chart"]["result"][0]["meta"]["regularMarketPrice"])' 2>/dev/null || echo MISSING)"
 echo "API check: /api/nifty -> HTTP $API_CODE price=$PRICE"
-for ep in health daily signal; do
+for ep in health daily signal robot; do
   code="$(curl -s -o "/tmp/api-$ep.json" -w '%{http_code}' --max-time 20 "https://${DOMAIN}/api/$ep" || echo 000)"
   echo "API check: /api/$ep -> HTTP $code $(head -c 200 "/tmp/api-$ep.json" 2>/dev/null)"
   if [ "$code" != "200" ]; then
@@ -328,9 +384,10 @@ fi
 
 echo "DONE head=$HEAD domain=$DOMAIN api_nifty_http=$API_CODE price=$PRICE"
 echo "Dashboard (signal shown publicly, paper only): https://${DOMAIN}/"
-echo "APIs: /api/nifty /api/daily /api/health /api/signal"
+echo "APIs: /api/nifty /api/daily /api/health /api/signal /api/robot"
 echo "Recorder: 09:05, 15:40, 19:30 IST Mon-Fri"
 echo "Daily prediction: 16:05 IST Mon-Fri (first run at next 16:05)"
 echo "Intraday paper signal: 09:16 IST Mon-Fri"
+echo "Paper robot: 09:16 IST Mon-Fri (LO entry, HOLD, target/stoploss/model-exit/60min EXIT)"
 echo "Backup: 20:00 IST Mon-Fri to /opt/index-prediction-backups (same disk, 14-day rotation)"
 echo "Auto-update: every 15 min from GitHub main (data/ untouched)"

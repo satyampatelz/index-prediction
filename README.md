@@ -252,6 +252,42 @@ net negative after costs — shown for information only as
 features (made test results worse). Only NIFTY after 13:30 can
 say LO.
 
+### Paper robot — LO par entry, HOLD, phir EXIT
+
+`robot_trader.py` checks the model the way a person would: when the
+model says **LO**, the robot takes the paper trade; then it says
+**HOLD**; then it says **EXIT**. The website shows all of it
+publicly and the owner notes it himself. Paper only — no broker,
+no real money, ever.
+
+Rules:
+
+- One trade at a time. Entry only on a fresh NIFTY LO signal
+  (stale signal = no entry), never after **14:30 IST**, max
+  **3 trades/day**, **10-minute cooldown** after an exit.
+- **Max hold 1 hour (60 minutes).** Exit earlier on target,
+  stoploss, forced **15:25 IST**, or **model-exit**: if in between
+  the model says exit — a fresh opposite LO, or the chance for the
+  trade's direction falls **below 45%** — the robot exits
+  immediately without waiting for the hour. A stale/missing model
+  reading never causes an exit; the state marks it stale.
+- Price checks every 60 seconds; a price older than 3 minutes is
+  stale and cannot trigger target/stoploss exits.
+- State survives restart (`data/robot_state.json`); finished trades
+  append to `data/robot_trades.csv` with points, net after a 5bp
+  round-trip cost estimate, and a premium estimate (0.5 × points,
+  estimate only). Past rows are never rewritten.
+
+Honest caveat: the backtest above used a **20-minute hold**. The
+60-minute hold + model-exit is a **new rule being paper-tested**;
+the old numbers do not apply to it.
+
+```bash
+.venv/bin/python robot_trader.py --live    # market hours loop
+.venv/bin/python robot_trader.py --once    # one tick
+.venv/bin/python robot_trader.py --status  # state JSON
+```
+
 ### Recording data that disappears
 
 Some useful data is not archived anywhere free (1-minute bars,
@@ -274,7 +310,9 @@ Live: **https://indexprediction.duckdns.org/**
 chart, the model's **real latest paper signal** (LO / MAT LO / RUKO
 with entry, target, stoploss, chance and poll time, shown publicly
 by the owner's choice), and a Tomorrow / Next 5 Days card for all
-three indices. If data is stale or a feed is unavailable, the page
+three indices, and the **paper robot** card (WAITING / HOLD with
+entry, target, stoploss, live P/L, model chance and minutes left
+of 60). If data is stale or a feed is unavailable, the page
 says so instead of inventing numbers. Paper only — not investment
 advice.
 
@@ -295,6 +333,7 @@ It sets up, all in IST, Mon–Fri:
 |---|---|
 | 09:05 / 15:40 / 19:30 | `record_data.py` — data nobody archives |
 | 09:16 | `intraday_signal.py --live` — paper signal, polls every 5 min |
+| 09:16 | `robot_trader.py --live` — paper robot: LO entry, HOLD, target/stoploss/model-exit/60-min EXIT |
 | 16:05 | `daily_prediction.py` — tomorrow / 5-day prediction, yesterday checked sahi/galat |
 | 20:00 | Backup of `data/recorded/` + paper/daily logs to `/opt/index-prediction-backups/` (same disk, 14-day rotation; off-server backup is not included) |
 | every 15 min | Auto-pull latest `main` from GitHub (`data/` untouched) |
@@ -303,7 +342,8 @@ APIs served by `server/api_server.py` (stdlib only, port 18093
 behind Caddy): `/api/nifty` (Yahoo chart JSON, 45-second cache,
 query1→query2 fallback), `/api/signal` (latest intraday signal +
 paper log), `/api/daily` (daily prediction + checked history),
-`/api/health` (last poll / recorder / daily dates).
+`/api/health` (last poll / recorder / daily dates),
+`/api/robot` (robot state, last trades, summary).
 
 `website/nginx-nifty-api.conf` is kept only as an alternative for a
 different server that already runs nginx. Do not install nginx on

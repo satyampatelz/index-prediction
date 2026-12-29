@@ -15,6 +15,10 @@ Runs on 127.0.0.1:18093 behind Caddy. Caddy decides what is public:
                      data/intraday.log + last 10 paper log rows.
                      Public by the owner's choice: the dashboard
                      shows the signal and he notes it himself.
+    GET /api/robot   Paper-trading robot state (IDLE / IN_TRADE
+                     HOLD, entry/target/stoploss/minutes left),
+                     last 10 completed robot trades + summary.
+                     Public, same reason as /api/signal.
 
 Paper only. No broker, no orders, no invented prices or signals:
 when data is missing, the reply says so.
@@ -310,6 +314,80 @@ def signal_payload(data_dir=DATA):
     }
 
 
+def _float_or_none(value):
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        return None
+
+
+def robot_payload(data_dir=DATA):
+    """Robot state + last 10 trades + summary. Honest empty state
+    when the robot has not run yet - nothing invented."""
+    state = None
+    try:
+        with open(os.path.join(data_dir, "robot_state.json")) as f:
+            loaded = json.load(f)
+        if isinstance(loaded, dict):
+            state = loaded
+    except (OSError, ValueError):
+        state = None
+
+    trades = []
+    try:
+        with open(os.path.join(data_dir, "robot_trades.csv"),
+                  newline="") as f:
+            trades = list(csv.DictReader(f))
+    except OSError:
+        trades = []
+
+    today = now_ist().date().isoformat()
+    net_total = 0.0
+    wins = losses = 0
+    trades_today_csv = 0
+    for row in trades:
+        net = _float_or_none(row.get("net_points_after_cost"))
+        if net is not None:
+            net_total += net
+            if net > 0:
+                wins += 1
+            elif net < 0:
+                losses += 1
+        if str(row.get("entry_time") or "").startswith(today):
+            trades_today_csv += 1
+
+    # State count includes a trade still open today; CSV only has
+    # completed ones. Prefer the state count when it is today's.
+    trades_today = trades_today_csv
+    if state and state.get("trades_today_date") == today:
+        try:
+            trades_today = int(state.get("trades_today") or 0)
+        except (TypeError, ValueError):
+            pass
+
+    return {
+        "available": state is not None,
+        "server_time_ist": now_ist().isoformat(timespec="seconds"),
+        "state": state or {
+            "status": "IDLE",
+            "trade": None,
+            "last_exit": None,
+            "message": "Robot abhi chala nahi hai - pehle trading "
+                       "day par LO signal ka intezaar karega",
+            "paper_only": True,
+        },
+        "trades_last10": trades[-10:],
+        "summary": {
+            "trades_today": trades_today,
+            "total_trades": len(trades),
+            "net_points_after_cost": round(net_total, 2),
+            "wins": wins,
+            "losses": losses,
+        },
+        "paper_only": True,
+    }
+
+
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -353,6 +431,8 @@ class Handler(BaseHTTPRequestHandler):
                 self._json(200, health_payload())
             elif path == "/api/signal":
                 self._json(200, signal_payload())
+            elif path == "/api/robot":
+                self._json(200, robot_payload())
             else:
                 self._json(404, {"error": "not found"})
         except BrokenPipeError:

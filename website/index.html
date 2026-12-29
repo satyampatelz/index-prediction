@@ -226,6 +226,15 @@
     </div>
   </section>
 
+  <!-- PAPER ROBOT -->
+  <section class="card signal" aria-label="Paper trading robot">
+    <div class="card-label">Paper Robot · Max 60 Min Hold</div>
+    <div class="signal-state wait" id="robotState">—</div>
+    <p class="signal-why" id="robotWhy">Loading robot state…</p>
+    <div class="signal-details" id="robotDetails"></div>
+    <p class="daily-meta" id="robotMeta"></p>
+  </section>
+
   <!-- HONEST NOTE -->
   <section class="card honest" aria-label="Please read">
     <div class="icon" aria-hidden="true">
@@ -302,6 +311,7 @@
     if (st==="open"){ dot.className="dot open"; txt.textContent="MARKET OPEN"; txt.style.color="var(--green)"; }
     else { dot.className="dot closed"; txt.textContent="MARKET CLOSED"; txt.style.color="var(--muted)"; }
     renderSignal(t, st);
+    renderRobot();
     renderStale(t, st);
   }
 
@@ -330,6 +340,95 @@
     var v = document.createElement("div"); v.className = "v mono";
     v.textContent = (typeof value === "number") ? num(value) : String(value);
     box.appendChild(k); box.appendChild(v); grid.appendChild(box);
+  }
+
+  /* ---------- paper robot from own server /api/robot ---------- */
+  var robotData = null;
+  var robotLoadFailed = false;
+  var lastPrice = null;   // latest live price, for robot P/L
+
+  function loadRobot(){
+    fetch("/api/robot", {cache:"no-store"})
+      .then(function(r){ if(!r.ok) throw new Error("HTTP "+r.status); return r.json(); })
+      .then(function(data){ robotData = data; robotLoadFailed = false; renderRobot(); })
+      .catch(function(){ robotLoadFailed = true; renderRobot(); });
+  }
+
+  function renderRobot(){
+    var el = $("robotState"), why = $("robotWhy"),
+        details = $("robotDetails"), meta = $("robotMeta");
+    if (!el) return;
+    details.innerHTML = "";
+    if (!robotData){
+      el.textContent = "ROBOT —";
+      el.className = "signal-state wait";
+      why.textContent = robotLoadFailed
+        ? "Robot state unavailable right now — the feed could not be loaded. Nothing is invented here. Paper only."
+        : "Loading robot state…";
+      meta.textContent = "";
+      return;
+    }
+    var state = robotData.state || {};
+    var summary = robotData.summary || {};
+    var trade = state.trade;
+    if (state.status === "IN_TRADE" && trade){
+      el.textContent = "HOLD — " + (trade.option_label ||
+        (trade.direction === "neeche" ? "PUT" : "CALL"));
+      el.className = "signal-state " +
+        (trade.direction === "neeche" ? "put" : "call");
+      why.textContent = (state.hold_reason || state.message || "") +
+        " Paper only — robot notes it, no real money.";
+      var current = lastPrice != null ? lastPrice : state.current_price;
+      var sign = trade.direction === "neeche" ? -1 : 1;
+      var pnl = (current != null && trade.entry_price != null)
+        ? sign * (current - trade.entry_price) : null;
+      var minsLeft = state.minutes_left;
+      if (trade.max_exit_time){
+        var leftMs = Date.parse(trade.max_exit_time) - Date.now();
+        if (isFinite(leftMs)) minsLeft = Math.max(0, leftMs / 60000);
+      }
+      signalStat(details, "Entry", trade.entry_price);
+      signalStat(details, "Current", current);
+      signalStat(details, "P/L points",
+        pnl == null ? null : signed(pnl));
+      signalStat(details, "Target", trade.target);
+      signalStat(details, "Stoploss", trade.stoploss);
+      signalStat(details, "Minutes left",
+        minsLeft == null ? null : Math.ceil(minsLeft) + " of 60");
+      signalStat(details, "Entry time",
+        trade.entry_time ? trade.entry_time.slice(11, 16) + " IST" : null);
+      signalStat(details, "Entry chance",
+        trade.chance_pct == null ? null : trade.chance_pct + "%");
+      signalStat(details, "Model chance now",
+        state.model_stale ? "stale reading"
+          : state.model_chance_pct == null ? null
+          : state.model_chance_pct + "% (" + trade.direction + ")");
+      if (state.price_stale) signalStat(details, "Price", "STALE");
+    } else {
+      el.textContent = "ROBOT WAITING";
+      el.className = "signal-state wait";
+      why.textContent = (state.message ||
+        "Robot waiting for a LO signal.") +
+        " Paper only — max 60 min hold, max 3 trades a day.";
+      signalStat(details, "Trades today", summary.trades_today);
+      signalStat(details, "Net after cost",
+        summary.net_points_after_cost == null ? null
+          : signed(summary.net_points_after_cost) + " pts");
+      signalStat(details, "Wins / Losses",
+        (summary.wins || 0) + " / " + (summary.losses || 0));
+      var last = state.last_exit;
+      if (last){
+        signalStat(details, "Last exit", last.exit_reason);
+        signalStat(details, "Last exit points",
+          last.net_points_after_cost == null ? null
+            : signed(Number(last.net_points_after_cost)) + " pts");
+      }
+    }
+    meta.textContent = "Paper robot: LO par entry, phir HOLD, " +
+      "target / stoploss / model-exit / 60 min par EXIT. Total trades: " +
+      (summary.total_trades || 0) + " · net after cost: " +
+      signed(summary.net_points_after_cost || 0) +
+      " points. Not investment advice.";
   }
 
   function renderSignal(t, st){
@@ -586,6 +685,7 @@
     var chg = (prev != null) ? price - prev : null;
     var pct = (prev) ? (chg/prev)*100 : null;
     haveData = true;
+    lastPrice = price;
     lastDataEpoch = meta.regularMarketTime || null;
 
     var whole = Math.floor(price), dec = Math.round((price-whole)*100);
@@ -716,6 +816,8 @@
   loadPrice(false);
   loadSignal();
   setInterval(loadSignal, 60000);
+  loadRobot();
+  setInterval(loadRobot, 60000);
   loadDaily();
 })();
 </script>
