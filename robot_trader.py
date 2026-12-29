@@ -53,6 +53,9 @@ Usage:
 
 import argparse
 import csv
+import fcntl
+import hashlib
+import math
 import json
 import os
 import sys
@@ -83,8 +86,17 @@ STUCK_AFTER_MIN = 25         # itne minute baad stuck check shuru
 STUCK_PROGRESS_FRAC = 0.25   # target ki taraf isse kam progress = stuck
 STUCK_CHANCE_BELOW = 55.0    # aur chance isse neeche ho tabhi stuck-exit
 PRICE_STALE_MINUTES = 3      # price isse purana -> stale, exit nahi
-TICK_SECONDS = 60            # har 60 second me check
-COST_BP = 5.0                # round-trip cost andaaz: 5bp (0.05%)
+TICK_SECONDS = 15            # har 15 second price check (user rule)
+COST_POINTS = 2.0            # round-trip kharcha andaaz: ~Rs63/lot
+                             # (brokerage+STT+tax) ~ 2 spot points
+CHARGES_RUPEES_PER_LOT = 63  # andaaz, premium Rs100 ke aas-paas par
+LOT_SIZE = 65
+DAILY_MAX_LOSS_POINTS = 60.0  # kill switch: din ka net isse neeche
+                              # gaya to nayi entry band (paper rule)
+EXPIRY_WEEKDAY = 1           # Tuesday expiry: nayi entry nahi
+MODEL_EXIT_WEAK_POLLS = 2    # chance<45 lagatar itne poll tab exit
+EVENT_BLOCKLIST_PATHS = [os.path.join(BASE, "config", "event_blocklist.txt"),
+                         os.path.join(DATA, "event_blocklist.txt")]
 PREMIUM_DELTA = 0.5          # premium andaaz = 0.5 x index points
 
 YAHOO_HOSTS = ["query1.finance.yahoo.com", "query2.finance.yahoo.com"]
@@ -93,7 +105,10 @@ TRADE_COLS = ["entry_time", "exit_time", "direction", "option_label",
               "option_type", "strike", "entry_price", "exit_price",
               "target", "stoploss", "chance_pct", "exit_reason",
               "hold_minutes", "points", "net_points_after_cost",
-              "premium_est_points"]
+              "premium_est_points", "trade_id", "signal_entry_price",
+              "entry_slippage_pts", "charges_est_rupees",
+              "premium_est_net_points", "theta_est_points",
+              "price_stale"]
 
 
 def _load_signal_parser():
@@ -160,14 +175,68 @@ def fetch_price(host):
     return float(price), datetime.fromtimestamp(ts, IST)
 
 
+def valid_price(price, price_time, now=None):
+    """0/negative/NaN/future price kabhi accept nahi."""
+    if price is None or price_time is None:
+        return False
+    try:
+        price = float(price)
+    except (TypeError, ValueError):
+        return False
+    if not math.isfinite(price) or price <= 0:
+        return False
+    now = now or now_ist()
+    return price_time <= now + timedelta(minutes=2)
+
+
+_groww_cache = {"at": 0.0, "value": (None, None)}
+
+
+def fetch_price_groww():
+    """Groww public 1m candle close (10s cache, polite rate)."""
+    if time.monotonic() - _groww_cache["at"] < 10:
+        return _groww_cache["value"]
+    import groww_data
+    value = groww_data.latest_price("NIFTY", interval=1)
+    _groww_cache.update(at=time.monotonic(), value=value)
+    return value
+
+
 def fetch_price_any(fetch_fn=fetch_price):
-    """query1 -> query2 fallback. Dono fail to (None, None)."""
+    """Groww pehle, phir Yahoo query1 -> query2. Sab fail (None,None).
+
+    Har source ka price validate hota hai; kharab price agle
+    source par bhej deta hai, robot tak nahi pahunchta.
+    """
+    try:
+        price, price_time = fetch_price_groww()
+        if valid_price(price, price_time):
+            return float(price), price_time
+    except Exception:
+        pass
     for host in YAHOO_HOSTS:
         try:
-            return fetch_fn(host)
+            price, price_time = fetch_fn(host)
+            if valid_price(price, price_time):
+                return float(price), price_time
         except Exception:
             continue
     return None, None
+
+
+def load_blocked_dates(paths=EVENT_BLOCKLIST_PATHS):
+    """Event-day blocklist: ek line me ek date YYYY-MM-DD (# comment)."""
+    blocked = set()
+    for path in paths:
+        try:
+            with open(path) as f:
+                for line in f:
+                    line = line.split("#")[0].strip()
+                    if line:
+                        blocked.add(line)
+        except OSError:
+            continue
+    return blocked
 
 
 def latest_signal(log_path=LOG_PATH):
@@ -198,41 +267,108 @@ def default_state():
         "model_stale": False,
         "progress_frac": None,
         "stuck_warning": False,
+        "day_net_points": 0.0,
+        "kill_switch": False,
         "paper_only": True,
     }
 
 
 def load_state(path=STATE_PATH):
+    """Corrupt state chup-chaap bhoolna mana hai: quarantine + warning.
+
+    Khula trade gayab karne ke bajaye file bacha kar state me saaf
+    warning likhte hain; trades_today/cooldown CSV se phir bante
+    hain (run_tick me), isliye count galat nahi hota.
+    """
+    if not os.path.exists(path):
+        return default_state()
     try:
         with open(path) as f:
             state = json.load(f)
-    except (OSError, ValueError):
-        return default_state()
+        if not isinstance(state, dict):
+            raise ValueError("state dict nahi hai")
+    except (OSError, ValueError) as e:
+        stamp = now_ist().strftime("%Y%m%d%H%M%S")
+        quarantine = f"{path}.corrupt-{stamp}"
+        try:
+            os.replace(path, quarantine)
+        except OSError:
+            quarantine = "(quarantine fail)"
+        state = default_state()
+        state["message"] = (
+            f"WARNING: robot state file kharab thi ({e}), "
+            f"{quarantine} me bacha di hai. CSV record surakshit hai.")
+        state["corrupt_state_quarantined"] = quarantine
+        return state
     merged = default_state()
-    if isinstance(state, dict):
-        merged.update(state)
+    merged.update(state)
     return merged
 
 
 def save_state(state, path=STATE_PATH):
     """Atomic write: aadha likha state kabhi nahi dikhega."""
     os.makedirs(os.path.dirname(path), exist_ok=True)
-    tmp = path + ".tmp"
+    tmp = path + f".tmp{os.getpid()}"
     with open(tmp, "w") as f:
-        json.dump(state, f, indent=2)
+        json.dump(state, f, indent=2, allow_nan=False)
         f.write("\n")
+        f.flush()
+        os.fsync(f.fileno())
     os.replace(tmp, path)
 
 
+def read_trades(path=TRADES_PATH):
+    try:
+        with open(path, newline="") as f:
+            return list(csv.DictReader(f))
+    except OSError:
+        return []
+
+
 def append_trade(row, path=TRADES_PATH):
-    """Ek khatam hua trade append karo. Purani row kabhi nahi badalti."""
+    """Ek khatam hua trade append karo, idempotent (trade_id).
+
+    Crash ke baad dobara exit ho to duplicate row nahi banti.
+    Purani row ke values kabhi nahi badalte; sirf naye column
+    judne par header migrate hota hai, purane values waise ke waise.
+    Returns True agar row judi, False agar duplicate thi.
+    """
     os.makedirs(os.path.dirname(path), exist_ok=True)
+    existing = read_trades(path)
+    trade_id = row.get("trade_id")
+    if trade_id and any(r.get("trade_id") == trade_id for r in existing):
+        return False
+    if existing and list(existing[0].keys()) != TRADE_COLS:
+        tmp = path + f".tmp{os.getpid()}"
+        with open(tmp, "w", newline="") as f:
+            writer = csv.DictWriter(f, fieldnames=TRADE_COLS)
+            writer.writeheader()
+            for r in existing:
+                writer.writerow({c: r.get(c, "") for c in TRADE_COLS})
+        os.replace(tmp, path)
     new_file = not os.path.exists(path) or os.path.getsize(path) == 0
     with open(path, "a", newline="") as f:
         writer = csv.DictWriter(f, fieldnames=TRADE_COLS)
         if new_file:
             writer.writeheader()
         writer.writerow({col: row.get(col, "") for col in TRADE_COLS})
+        f.flush()
+        os.fsync(f.fileno())
+    return True
+
+
+def csv_day_stats(path, today_iso):
+    """CSV source-of-truth: aaj ke trades, net points, last exit."""
+    rows = [r for r in read_trades(path)
+            if str(r.get("entry_time") or "").startswith(today_iso)]
+    net = 0.0
+    for r in rows:
+        try:
+            net += float(r.get("net_points_after_cost") or 0)
+        except ValueError:
+            pass
+    last_exit = max((r.get("exit_time") or "" for r in rows), default=None)
+    return len(rows), round(net, 2), last_exit or None
 
 
 # ------------------------------------------------------------- signal age
@@ -265,6 +401,9 @@ def signal_is_fresh(now, signal):
     if not signal or not signal.get("available"):
         return False
     if signal.get("stale"):
+        return False
+    # Date bina signal fresh nahi: kal ka LO aaj fresh lag sakta tha.
+    if signal.get("poll_date") != now.date().isoformat():
         return False
     poll_at = _today_at(now, signal.get("poll_time"))
     if poll_at is None:
@@ -299,8 +438,15 @@ def _exit_trade(state, now, exit_price, reason, price_stale=False):
     entry_at = parse_iso(trade["entry_time"])
     sign = _direction_sign(trade["direction"])
     points = sign * (exit_price - trade["entry_price"])
-    cost_points = trade["entry_price"] * COST_BP / 10000.0
-    net = points - cost_points
+    net = points - COST_POINTS
+    # Premium andaaz: delta 0.5, theta din-ke-hisab se, charges alag.
+    # Asal premium nahi hai - website/record me estimate likha hai.
+    dte = (EXPIRY_WEEKDAY - entry_at.weekday()) % 7
+    theta_per_hour = {0: 6.0, 1: 2.5, 2: 1.8}.get(dte, 1.2)
+    hold_hours = max(0.0, (now - entry_at).total_seconds() / 3600.0)
+    theta_est = round(theta_per_hour * hold_hours, 2)
+    premium_net = round(PREMIUM_DELTA * points - theta_est
+                        - CHARGES_RUPEES_PER_LOT / LOT_SIZE, 2)
     hold_minutes = round((now - entry_at).total_seconds() / 60.0, 1)
     row = {
         "entry_time": trade["entry_time"],
@@ -320,7 +466,17 @@ def _exit_trade(state, now, exit_price, reason, price_stale=False):
         "net_points_after_cost": round(net, 2),
         # Premium sirf andaaz hai (delta ~0.5), asal premium nahi.
         "premium_est_points": round(PREMIUM_DELTA * points, 2),
+        "trade_id": trade.get("trade_id") or "",
+        "signal_entry_price": trade.get("signal_entry_price", ""),
+        "entry_slippage_pts": trade.get("entry_slippage_pts", ""),
+        "charges_est_rupees": CHARGES_RUPEES_PER_LOT,
+        "premium_est_net_points": premium_net,
+        "theta_est_points": theta_est,
+        "price_stale": bool(price_stale),
     }
+    state["day_net_points"] = round(
+        float(state.get("day_net_points") or 0) + net, 2)
+    state["kill_switch"] = state["day_net_points"] <= -DAILY_MAX_LOSS_POINTS
     state["status"] = "IDLE"
     state["trade"] = None
     state["last_exit"] = dict(row)
@@ -357,7 +513,7 @@ def model_chance_for_direction(signal, direction):
     return chance if sig_direction == direction else 100.0 - chance
 
 
-def tick(state, now, signal, price, price_time):
+def tick(state, now, signal, price, price_time, blocked_dates=None):
     """Ek robot tick. (state, events, completed_row_or_None) return.
 
     now/signal/price bahar se aate hain taaki test bina network aur
@@ -371,6 +527,10 @@ def tick(state, now, signal, price, price_time):
     if state.get("trades_today_date") != today:
         state["trades_today"] = 0
         state["trades_today_date"] = today
+        state["day_net_points"] = 0.0
+        state["kill_switch"] = False
+    if not valid_price(price, price_time, now=now):
+        price, price_time = None, None  # kharab price = feed down
 
     price_stale = True
     if price is not None and price_time is not None:
@@ -425,13 +585,22 @@ def tick(state, now, signal, price, price_time):
             # Model beech me exit bole to ghanta poora hone ka
             # intezaar nahi: ulta LO, ya direction chance 45% se
             # neeche. Entry wala hi poll dobara exit nahi karega.
-            is_new_poll = signal_key(now, signal) != trade.get("signal_key")
+            poll_key = signal_key(now, signal)
+            is_new_poll = poll_key != trade.get("signal_key")
             opposite_lo = (
                 signal.get("decision") == "LO"
                 and signal.get("direction")
                 and signal["direction"] != trade["direction"])
-            chance_fell = (model_chance is not None
-                           and model_chance < MODEL_EXIT_CHANCE)
+            # Hysteresis: chance<45 ek poll par noise ho sakta hai;
+            # lagatar MODEL_EXIT_WEAK_POLLS alag poll par hi exit.
+            # Ulta LO pakki candle ka faisla hai, wo turant exit hai.
+            if is_new_poll and poll_key != trade.get("last_model_poll_key"):
+                trade["last_model_poll_key"] = poll_key
+                if model_chance is not None and model_chance < MODEL_EXIT_CHANCE:
+                    trade["weak_polls"] = int(trade.get("weak_polls") or 0) + 1
+                else:
+                    trade["weak_polls"] = 0
+            chance_fell = int(trade.get("weak_polls") or 0) >= MODEL_EXIT_WEAK_POLLS
             if is_new_poll and (opposite_lo or chance_fell):
                 reason = "model-exit"
 
@@ -523,6 +692,18 @@ def tick(state, now, signal, price, price_time):
                     "bol raha hai, LO aane par paper trade lega")
     if not signal_is_fresh(now, signal):
         return wait("LO signal purana/stale hai, robot entry nahi lega")
+    if now.weekday() == EXPIRY_WEEKDAY:
+        return wait("Aaj expiry day (Tuesday) hai - premium sabse tez "
+                    "ghatta hai, robot nayi entry nahi lega")
+    if blocked_dates and today in blocked_dates:
+        return wait("Aaj event day blocklist me hai (Budget/RBI jaisi "
+                    "badi khabar), robot nayi entry nahi lega")
+    if state.get("kill_switch") or float(
+            state.get("day_net_points") or 0) <= -DAILY_MAX_LOSS_POINTS:
+        state["kill_switch"] = True
+        return wait(f"Daily loss limit lag gaya (aaj net "
+                    f"{state.get('day_net_points')} points, limit "
+                    f"-{DAILY_MAX_LOSS_POINTS:.0f}) - robot band hai")
     if now.time() >= NO_ENTRY_AFTER:
         return wait("14:30 ke baad nayi entry nahi (poora 1 ghanta "
                     "hold 15:30 se pehle mumkin hona chahiye)")
@@ -546,6 +727,19 @@ def tick(state, now, signal, price, price_time):
         return wait("LO signal adhoora hai (entry/target/stoploss "
                     "missing), robot entry nahi lega")
 
+    # Entry LIVE price par, signal ke purane price par nahi.
+    # Feed down/stale ho, ya price target/stoploss ke paar nikal
+    # gaya ho, to entry skip - jhootha record nahi banega.
+    if price is None or price_stale:
+        return wait("LO mila par live price fresh nahi hai, robot "
+                    "entry nahi lega (purane price par record jhootha hoga)")
+    sign = _direction_sign(signal["direction"])
+    if sign * (price - float(signal["target"])) >= 0:
+        return wait("LO mila par price target ke paar nikal gaya, "
+                    "entry skip (chase nahi karenge)")
+    if sign * (price - float(signal["stoploss"])) <= 0:
+        return wait("LO mila par price stoploss ke paar hai, entry skip")
+    slip = round(price - float(signal["entry"]), 2)
     label, option_type, strike = _option_parts(signal)
     trade = {
         "entry_time": iso(now),
@@ -553,9 +747,15 @@ def tick(state, now, signal, price, price_time):
         "option_label": label,
         "option_type": option_type,
         "strike": strike,
-        "entry_price": float(signal["entry"]),
-        "target": float(signal["target"]),
-        "stoploss": float(signal["stoploss"]),
+        "entry_price": float(price),
+        "signal_entry_price": float(signal["entry"]),
+        "entry_slippage_pts": slip,
+        "target": float(signal["target"]) + slip,
+        "stoploss": float(signal["stoploss"]) + slip,
+        "trade_id": hashlib.sha1(
+            f"{iso(now)}|{key}".encode()).hexdigest()[:16],
+        "weak_polls": 0,
+        "last_model_poll_key": key,
         "chance_pct": signal.get("chance_pct"),
         "signal_poll_time": signal.get("poll_time"),
         "signal_entry_time": signal.get("entry_time"),
@@ -589,18 +789,53 @@ def tick(state, now, signal, price, price_time):
 def run_tick(now=None, state_path=STATE_PATH, trades_path=TRADES_PATH,
              log_path=LOG_PATH, price_fn=fetch_price_any,
              signal_fn=None):
-    """Asli ek tick: state load, signal+price lao, tick, save."""
+    """Asli ek tick: lock, state load, CSV se count, tick, save.
+
+    Do process ek saath tick nahi kar sakte (flock). trades_today /
+    day net / cooldown CSV se bante hain, state corrupt ho tab bhi
+    count sach rehta hai.
+    """
     now = now or now_ist()
-    state = load_state(state_path)
-    signal = signal_fn() if signal_fn else latest_signal(log_path)
-    price, price_time = price_fn()
-    state, events, completed = tick(state, now, signal, price, price_time)
-    if completed:
-        append_trade(completed, trades_path)
-    save_state(state, state_path)
-    for event in events:
-        print(event, flush=True)
-    return state, events, completed
+    os.makedirs(DATA, exist_ok=True)
+    lock_path = os.path.join(os.path.dirname(state_path) or DATA,
+                             "robot.lock")
+    lock_f = open(lock_path, "w")
+    try:
+        fcntl.flock(lock_f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        print("ROBOT: dusra robot process chal raha hai, tick skip.",
+              flush=True)
+        return load_state(state_path), [], None
+    try:
+        state = load_state(state_path)
+        today = now.date().isoformat()
+        csv_count, csv_net, csv_last_exit = csv_day_stats(trades_path, today)
+        if state.get("status") != "IN_TRADE":
+            # CSV sach hai; khula trade state me hai to uska count
+            # state wala hi rahega (CSV me wo abhi hai nahi).
+            state["trades_today"] = max(csv_count,
+                                        int(state.get("trades_today") or 0)
+                                        if state.get("trades_today_date") == today
+                                        else csv_count)
+            state["trades_today_date"] = today
+            state["day_net_points"] = csv_net
+            state["kill_switch"] = csv_net <= -DAILY_MAX_LOSS_POINTS
+            if csv_last_exit and not state.get("last_exit_at"):
+                state["last_exit_at"] = csv_last_exit
+        signal = signal_fn() if signal_fn else latest_signal(log_path)
+        price, price_time = price_fn()
+        state, events, completed = tick(
+            state, now, signal, price, price_time,
+            blocked_dates=load_blocked_dates())
+        if completed:
+            append_trade(completed, trades_path)
+        save_state(state, state_path)
+        for event in events:
+            print(event, flush=True)
+        return state, events, completed
+    finally:
+        fcntl.flock(lock_f, fcntl.LOCK_UN)
+        lock_f.close()
 
 
 def mode_live():
@@ -638,7 +873,7 @@ def main(argv=None):
                     "target/stoploss/60-min/model-exit par EXIT (paper only)")
     group = parser.add_mutually_exclusive_group()
     group.add_argument("--live", action="store_true",
-                       help="market hours me har 60s tick")
+                       help="market hours me har 15s tick")
     group.add_argument("--once", action="store_true",
                        help="sirf ek tick")
     group.add_argument("--status", action="store_true",

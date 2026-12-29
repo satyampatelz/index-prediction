@@ -180,9 +180,8 @@ def pick_day(rows, target):
     wanted = target.isoformat()
     if wanted in by_day:
         return by_day[wanted], wanted
-    latest = max(day for day in by_day if day < wanted) \
-        if any(day < wanted for day in by_day) else max(by_day)
-    return by_day[latest], latest
+    # Kal ke bars aaj ki folder me NAHI: contamination hota hai.
+    return [], None
 
 
 def merge_bars_csv(path, new_rows):
@@ -239,8 +238,12 @@ def record_bars(out_dir, target, results):
             day_rows, actual_day = pick_day(rows, target)
             if not day_rows:
                 results.append((label, "FAILED", 0,
-                                "Yahoo returned no bars in window"))
+                                f"{target} ke bars nahi mile "
+                                "(holiday ya data missing); purane din "
+                                "ke bars is folder me nahi daale"))
                 continue
+            expected = 375 if interval == "1m" else 75
+            completeness = len(day_rows) / expected
             path = out_dir / f"{name}_{interval}.csv"
             total, added, first, last = merge_bars_csv(path, day_rows)
             note = f"{first} to {last}"
@@ -248,7 +251,9 @@ def record_bars(out_dir, target, results):
                 note += (f"  (no {target} bars yet, saved latest "
                          f"day {actual_day})")
             note += f"  (+{added} new)"
-            results.append((label, "saved", total, note))
+            note += f"  completeness {len(day_rows)}/{expected}"
+            status = "saved" if completeness >= 0.9 else "partial"
+            results.append((label, status, total, note))
 
 
 # ------------------------------------------------------------- NSE APIs
@@ -536,34 +541,58 @@ def main():
           f"Paper only, public data.\n")
 
     results = []  # (item, status, rows, detail)
-    record_bars(out_dir, target, results)
-    opener = nse_session()
-    record_option_chain(out_dir, opener, results)
-    record_pre_open(out_dir, opener, results)
-    record_deals(out_dir, results)
+    today = now_ist().date()
+    if target == today:
+        # Pre-open window chhota hai (09:00-09:08): sabse pehle wahi,
+        # bars ke 26 requests ke baad window nikal jata tha.
+        opener = nse_session()
+        record_pre_open(out_dir, opener, results)
+        record_bars(out_dir, target, results)
+        record_option_chain(out_dir, opener, results)
+        record_deals(out_dir, results)
+    else:
+        # Backfill: option chain/pre-open/deals sirf CURRENT data
+        # dete hain - purani folder me aaj ka data bharna galat hai.
+        record_bars(out_dir, target, results)
+        for label in ("option chain", "pre-open", "deals"):
+            results.append((label, "skipped", 0,
+                            f"--date {target} backfill hai; {label} "
+                            "sirf aaj ka data deta hai, purani folder "
+                            "me nahi daala"))
 
     print(f"{'Item':<24} {'Status':<8} {'Rows':>6}  Detail")
     print("-" * 100)
     for item, status, rows, detail in results:
         print(f"{item:<24} {status:<8} {rows:>6}  {detail}")
     saved = sum(1 for row in results if row[1] == "saved")
-    failed = [row for row in results if row[1] == "FAILED"]
+    failed = [row for row in results if row[1] in ("FAILED", "partial")]
     print("-" * 100)
     print(f"Saved {saved} item(s), failed {len(failed)}, "
           f"skipped {len(results) - saved - len(failed)}.")
     if failed:
         print("Failed: " + ", ".join(row[0] for row in failed))
 
-    summary = {
+    # Summary append hota hai, purani failure mitti nahi.
+    summary_path = out_dir / "run_summary.json"
+    runs = []
+    if summary_path.exists():
+        try:
+            old = json.loads(summary_path.read_text())
+            runs = old.get("runs") or [old]
+        except ValueError:
+            runs = []
+    runs.append({
         "target_date": target.isoformat(),
         "run_finished_at_ist": now_ist().isoformat(),
         "items": [{"item": item, "status": status, "rows": rows,
                    "detail": detail}
                   for item, status, rows, detail in results],
-    }
-    (out_dir / "run_summary.json").write_text(
-        json.dumps(summary, indent=2) + "\n")
-    return 0 if saved else 1
+    })
+    summary_path.write_text(json.dumps(
+        {"target_date": target.isoformat(), "runs": runs[-20:]},
+        indent=2) + "\n")
+    # Partial failure bhi failure hai: exit non-zero, alert milega.
+    return 1 if failed else 0
 
 
 if __name__ == "__main__":

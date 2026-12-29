@@ -276,12 +276,26 @@ Rules:
   is below 55%, the robot exits — time is being wasted and option
   premium decays with time (theta). Chance 55% or above keeps
   holding; a stale model reading never triggers this exit.
-- Price checks every 60 seconds; a price older than 3 minutes is
-  stale and cannot trigger target/stoploss exits.
+- Price checks every **15 seconds** (Groww public 1m candle first,
+  Yahoo fallback, every price validated — 0/NaN/future rejected);
+  a price older than 3 minutes is stale and cannot trigger
+  target/stoploss exits. Entry is at the **live price**, never the
+  signal's old price; if price already crossed target/stoploss or
+  the feed is stale, entry is skipped and slippage is recorded.
+- Safety rules (audit fixes, 2026-12-29): signal must carry
+  **today's date** (yesterday's LO can never look fresh),
+  **expiry day (Tuesday) no new entry**, event-day blocklist
+  (`config/event_blocklist.txt`), **daily loss kill switch**
+  (net −60 points in a day stops new entries), model-exit needs
+  chance <45% on **2 consecutive polls** (one weak poll is noise;
+  an opposite LO still exits at once), one robot process only
+  (flock), corrupt state/daily-log files are quarantined, never
+  wiped, and trade rows are idempotent (crash cannot duplicate).
 - State survives restart (`data/robot_state.json`); finished trades
-  append to `data/robot_trades.csv` with points, net after a 5bp
-  round-trip cost estimate, and a premium estimate (0.5 × points,
-  estimate only). Past rows are never rewritten.
+  append to `data/robot_trades.csv` with points, net after a
+  ~2-spot-point round-trip cost estimate (~₹63/lot charges),
+  premium estimate with theta decay (estimate only, labelled).
+  Past rows are never rewritten.
 
 Honest caveat: the backtest above used a **20-minute hold**. The
 60-minute hold + model-exit is a **new rule being paper-tested**;
@@ -292,6 +306,26 @@ the old numbers do not apply to it.
 .venv/bin/python robot_trader.py --once    # one tick
 .venv/bin/python robot_trader.py --status  # state JSON
 ```
+
+### Groww data + accuracy (2026-12-29)
+
+`groww_data.py` builds a candle dataset from Groww's public chart
+endpoint (no login, no API key; unofficial, may change/block —
+Yahoo stays as backup). Measured limits: 5-minute history from
+**2025-12-22** (~250 trading days, 18,781 candles per index:
+NIFTY, BANKNIFTY, SENSEX, VIX, IT), 1-minute also available,
+option chain/premium **not** available free (official Trade API
+is ₹499/month + tax). Closing price matched the Groww app exactly
+(25,274.85 on 29 Dec 2026). Yahoo overlap: median close difference
+0.05 points over 4,498 common candles.
+
+Walk-forward accuracy on Groww data (`accuracy_eval.py`, full
+report [docs/accuracy-groww.md](docs/accuracy-groww.md)): 195 test
+days, 268 robot-rule trades, win rate **37.7%**, gross
+**−537.8 points**, net −1,073.7 after a 2-point/trade cost
+estimate. Direction accuracy 51.0%; higher chance buckets were
+**not** more reliable. Plain verdict: **the model is not
+money-making yet** — paper record only, no real money.
 
 ### Recording data that disappears
 
@@ -340,11 +374,12 @@ It sets up, all in IST, Mon–Fri:
 | 09:16 | `intraday_signal.py --live` — paper signal, polls every 5 min |
 | 09:16 | `robot_trader.py --live` — paper robot: LO entry, HOLD, target/stoploss/model-exit/stuck/60-min EXIT |
 | 16:05 | `daily_prediction.py` — tomorrow / 5-day prediction, yesterday checked sahi/galat |
+| 16:10 | `groww_data.py --days 10` — Groww candle cache refresh |
 | 20:00 | Backup of `data/recorded/` + paper/daily logs to `/opt/index-prediction-backups/` (same disk, 14-day rotation; off-server backup is not included) |
 | every 15 min | Auto-pull latest `main` from GitHub (`data/` untouched) |
 
 APIs served by `server/api_server.py` (stdlib only, port 18093
-behind Caddy): `/api/nifty` (Yahoo chart JSON, 45-second cache,
+behind Caddy): `/api/nifty` (Yahoo chart JSON, 10-second cache,
 query1→query2 fallback), `/api/signal` (latest intraday signal +
 paper log), `/api/daily` (daily prediction + checked history),
 `/api/health` (last poll / recorder / daily dates),

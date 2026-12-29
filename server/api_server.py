@@ -4,7 +4,7 @@
 Runs on 127.0.0.1:18093 behind Caddy. Caddy decides what is public:
 
   Public (no auth):
-    GET /api/nifty   Yahoo ^NSEI 5m/1d chart JSON, 45s in-memory cache,
+    GET /api/nifty   Yahoo ^NSEI 5m/1d chart JSON, 10s in-memory cache,
                      query1 -> query2 fallback, stale cache on error.
     GET /api/daily   Latest daily prediction + recent checked history
                      from data/daily_predictions.json.
@@ -40,7 +40,7 @@ IST = ZoneInfo("Asia/Kolkata")
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 DATA = os.path.join(ROOT, "data")
 PORT = 18093
-CACHE_TTL_SECONDS = 45
+CACHE_TTL_SECONDS = 10
 
 YAHOO_HOSTS = ["query1.finance.yahoo.com", "query2.finance.yahoo.com"]
 
@@ -64,13 +64,14 @@ def fetch_yahoo(host):
     data = json.loads(body)
     result = data["chart"]["result"][0]
     price = result["meta"]["regularMarketPrice"]
-    if price is None:
-        raise ValueError("Yahoo reply has no regularMarketPrice")
+    if (price is None or not isinstance(price, (int, float))
+            or price != price or price <= 0):  # None/NaN/0/negative reject
+        raise ValueError("Yahoo reply has no valid regularMarketPrice")
     return body
 
 
 class YahooCache:
-    """45-second cache with host fallback and stale-on-error.
+    """10-second cache with host fallback and stale-on-error.
 
     fetch_fn(host) -> bytes and clock() -> float are injectable so
     tests can run without network or real waiting.
@@ -132,12 +133,13 @@ def read_tail(path, max_bytes=262144):
         return ""
 
 
-POLL_RE = re.compile(r"^--- (\d{2}:\d{2}:\d{2}) IST poll ---$", re.M)
+POLL_RE = re.compile(
+    r"^--- (?:(\d{4}-\d{2}-\d{2}) )?(\d{2}:\d{2}:\d{2}) IST poll ---$", re.M)
 
 
 def last_poll_time(log_text):
     matches = POLL_RE.findall(log_text or "")
-    return matches[-1] if matches else None
+    return matches[-1][1] if matches else None
 
 
 def parse_signal_log(log_text):
@@ -168,7 +170,8 @@ def parse_signal_log(log_text):
     nifty = re.search(r"^NIFTY:.*?(?=^SENSEX:|^BANKNIFTY:|\Z)",
                       block, re.M | re.S)
     if not nifty:
-        return {"available": False, "poll_time": last.group(1),
+        return {"available": False, "poll_date": last.group(1),
+                "poll_time": last.group(2),
                 "reason": "last poll me NIFTY signal nahi mila"}
     section = nifty.group(0).strip()
     lines = [ln.rstrip() for ln in section.splitlines() if ln.strip()]
@@ -215,9 +218,13 @@ def parse_signal_log(log_text):
     if m:
         reason = m.group(1).strip()
 
+    poll_date, poll_time = last.group(1), last.group(2)
     return {
         "available": True,
-        "poll_time": last.group(1),
+        "poll_date": poll_date,
+        "poll_time": poll_time,
+        "poll_datetime": (f"{poll_date}T{poll_time}+05:30"
+                          if poll_date else None),
         "decision": decision,
         "direction": direction,
         "option": option,
@@ -292,9 +299,11 @@ def health_payload(data_dir=DATA):
                      if isinstance(v, dict) and v.get("close_date")]
             daily_date = max(dates) if dates else None
 
+    poll_matches = POLL_RE.findall(log_text or "")
     return {
-        "ok": True,
+        "ok": bool(poll_matches),
         "server_time_ist": now_ist().isoformat(timespec="seconds"),
+        "last_intraday_poll_date": poll_matches[-1][0] if poll_matches else None,
         "last_intraday_poll_time": last_poll_time(log_text),
         "intraday_log_mtime": (iso_ist(os.path.getmtime(log_path))
                                if os.path.exists(log_path) else None),
@@ -306,9 +315,28 @@ def health_payload(data_dir=DATA):
 
 def signal_payload(data_dir=DATA):
     log_text = read_tail(os.path.join(data_dir, "intraday.log"))
+    signal = parse_signal_log(log_text)
+    now = now_ist()
+    # Age/staleness sach: kal ka ya dateless signal live nahi hai.
+    age_seconds = None
+    is_today = False
+    if signal.get("poll_datetime"):
+        try:
+            poll_dt = datetime.fromisoformat(signal["poll_datetime"])
+            age_seconds = round((now - poll_dt).total_seconds())
+            is_today = poll_dt.date() == now.date()
+        except ValueError:
+            pass
+    signal["age_seconds"] = age_seconds
+    signal["is_today"] = is_today
+    signal["stale_signal"] = bool(
+        signal.get("available") and (not is_today
+                                     or age_seconds is None
+                                     or age_seconds > 600
+                                     or signal.get("stale")))
     return {
-        "server_time_ist": now_ist().isoformat(timespec="seconds"),
-        "signal": parse_signal_log(log_text),
+        "server_time_ist": now.isoformat(timespec="seconds"),
+        "signal": signal,
         "paper_log_last10": paper_log_rows(data_dir, limit=10),
         "paper_only": True,
     }
@@ -365,8 +393,18 @@ def robot_payload(data_dir=DATA):
         except (TypeError, ValueError):
             pass
 
+    state_age = None
+    if state and state.get("updated_at"):
+        try:
+            state_age = round((now_ist() - datetime.fromisoformat(
+                state["updated_at"])).total_seconds())
+        except ValueError:
+            state_age = None
     return {
         "available": state is not None,
+        "state_age_seconds": state_age,
+        "state_stale": bool(state is not None
+                            and (state_age is None or state_age > 120)),
         "server_time_ist": now_ist().isoformat(timespec="seconds"),
         "state": state or {
             "status": "IDLE",
@@ -404,7 +442,7 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.write(body)
 
     def _json(self, status, payload):
-        self._send(status, json.dumps(payload), "application/json")
+        self._send(status, json.dumps(payload, allow_nan=False), "application/json")
 
     def do_GET(self):
         path = urllib.parse.urlparse(self.path).path

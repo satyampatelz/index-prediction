@@ -39,11 +39,11 @@ class YahooCacheTest(unittest.TestCase):
         cache = api.YahooCache(fetch_fn=fetch, clock=lambda: clock[0])
         body, status = cache.get()
         self.assertEqual((body, status), (b'{"ok": true}', "fresh"))
-        clock[0] += 30  # within 45s TTL
+        clock[0] += 5  # within 10s TTL
         body, status = cache.get()
         self.assertEqual(status, "cache")
         self.assertEqual(len(calls), 1)
-        clock[0] += 30  # now past TTL
+        clock[0] += 10  # now past TTL
         body, status = cache.get()
         self.assertEqual(status, "fresh")
         self.assertEqual(len(calls), 2)

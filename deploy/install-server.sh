@@ -63,7 +63,8 @@ fi
 HEAD="$(git -C "$APP_DIR" rev-parse --short HEAD)"
 echo "Repo at $APP_DIR, head $HEAD"
 for f in website/index.html server/api_server.py intraday_signal.py \
-         record_data.py daily_prediction.py model_v3.py robot_trader.py; do
+         record_data.py daily_prediction.py model_v3.py robot_trader.py \
+         groww_data.py accuracy_eval.py config/event_blocklist.txt; do
   [ -f "$APP_DIR/$f" ] || { echo "ERROR: $f missing"; exit 1; }
 done
 
@@ -80,7 +81,7 @@ fi
 
 mkdir -p "$APP_DIR/data/recorded" /opt/index-prediction-backups
 touch "$APP_DIR/data/recorder.log" "$APP_DIR/data/intraday.log" \
-      "$APP_DIR/data/daily.log" "$APP_DIR/data/robot.log"
+      "$APP_DIR/data/daily.log" "$APP_DIR/data/robot.log" "$APP_DIR/data/groww.log"
 chown -R indexpred:indexpred "$APP_DIR" /opt/index-prediction-backups
 chmod 755 "$APP_DIR" "$APP_DIR/website"
 chmod 644 "$APP_DIR/website/index.html"
@@ -112,11 +113,11 @@ if echo "$CHANGED" | grep -qx "server/api_server.py"; then
   systemctl restart index-prediction-api.service
   echo "$(date -Is) api_server.py changed, API service restarted"
 fi
-if echo "$CHANGED" | grep -qx "robot_trader.py"; then
+if echo "$CHANGED" | grep -qxE "robot_trader.py|groww_data.py"; then
   # Robot state data/robot_state.json me persisted hai, isliye
   # beech-trade restart safe hai: naya process trade sambhal lega.
   systemctl restart index-prediction-robot.service || true
-  echo "$(date -Is) robot_trader.py changed, robot service restarted"
+  echo "$(date -Is) robot/groww code changed, robot service restarted"
 fi
 echo "$(date -Is) updated to $(git rev-parse --short HEAD)"
 EOS
@@ -135,15 +136,21 @@ STAMP="$(date +%Y%m%d-%H%M%S)"
 ITEMS=()
 for item in data/recorded data/paper_signals.csv data/daily_log.json \
             data/daily_predictions.json data/robot_state.json \
-            data/robot_trades.csv; do
+            data/robot_trades.csv data/groww_cache data/intraday.log; do
   [ -e "$APP_DIR/$item" ] && ITEMS+=("$item")
 done
 if [ "${#ITEMS[@]}" -eq 0 ]; then
   echo "$(date -Is) backup skipped: no data files yet"
   exit 0
 fi
-tar -czf "$BACKUP_DIR/backup-$STAMP.tar.gz" -C "$APP_DIR" "${ITEMS[@]}"
-find "$BACKUP_DIR" -name 'backup-*.tar.gz' -mtime +14 -delete
+tar -czf "$BACKUP_DIR/backup-$STAMP.tar.gz.tmp" -C "$APP_DIR" "${ITEMS[@]}"
+tar -tzf "$BACKUP_DIR/backup-$STAMP.tar.gz.tmp" > /dev/null  # verify
+mv "$BACKUP_DIR/backup-$STAMP.tar.gz.tmp" "$BACKUP_DIR/backup-$STAMP.tar.gz"
+# Rotation: 14 din se purane hatao, par kam se kam 3 backup hamesha rakho
+# (backup 14 din fail rahe to aakhri achha backup na ude).
+ls -t "$BACKUP_DIR"/backup-*.tar.gz 2>/dev/null | tail -n +4 | while read -r old; do
+  [ "$(find "$old" -mtime +14)" ] && rm -f "$old"
+done
 echo "$(date -Is) backup done: backup-$STAMP.tar.gz (${ITEMS[*]})"
 EOS
 chmod 755 /usr/local/bin/index-prediction-backup.sh
@@ -157,6 +164,7 @@ PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 40 15 * * 1-5 indexpred cd /opt/index-prediction && .venv/bin/python record_data.py >> data/recorder.log 2>&1
 30 19 * * 1-5 indexpred cd /opt/index-prediction && .venv/bin/python record_data.py >> data/recorder.log 2>&1
 5 16 * * 1-5 indexpred cd /opt/index-prediction && .venv/bin/python daily_prediction.py >> data/daily.log 2>&1
+10 16 * * 1-5 indexpred cd /opt/index-prediction && .venv/bin/python groww_data.py --days 10 >> data/groww.log 2>&1
 0 20 * * 1-5 root /usr/local/bin/index-prediction-backup.sh >> /var/log/index-prediction-backup.log 2>&1
 */15 * * * * root /usr/local/bin/index-prediction-update.sh >> /var/log/index-prediction-update.log 2>&1
 EOS

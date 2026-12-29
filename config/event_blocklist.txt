@@ -1,0 +1,3 @@
+# Event days: in dinon robot nayi entry nahi lega (badi khabar,
+# IV spike/crush ka risk). Ek line me ek date YYYY-MM-DD.
+# Budget / RBI policy / election result wale din yahan pehle se daalo.

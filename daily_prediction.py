@@ -30,21 +30,37 @@ HISTORY_IN_API = 10
 
 
 def load_log(path=LOG_PATH):
+    """Corrupt log = quarantine + error, history kabhi wipe nahi.
+
+    File missing ho to naya log theek hai. File hai par kharab hai
+    to use .corrupt-<time> naam se bacha kar RuntimeError uthao -
+    khaali log se purani history overwrite karna mana hai.
+    """
+    if not os.path.exists(path):
+        return {"entries": []}
     try:
         with open(path) as f:
             log = json.load(f)
         if isinstance(log, dict) and isinstance(log.get("entries"), list):
             return log
-    except (OSError, ValueError):
-        pass
-    return {"entries": []}
+        raise ValueError("daily_log.json ka format galat hai")
+    except (OSError, ValueError) as e:
+        stamp = datetime.now(IST).strftime("%Y%m%d%H%M%S")
+        quarantine = f"{path}.corrupt-{stamp}"
+        try:
+            os.replace(path, quarantine)
+        except OSError:
+            quarantine = "(quarantine bhi fail)"
+        raise RuntimeError(
+            f"daily_log.json kharab hai ({e}); {quarantine} me bacha "
+            "diya hai, history wipe nahi ki. Pehle use theek karo.")
 
 
 def save_json(path, payload):
     os.makedirs(os.path.dirname(path), exist_ok=True)
     tmp = path + ".tmp"
     with open(tmp, "w") as f:
-        json.dump(payload, f, indent=2)
+        json.dump(payload, f, indent=2, allow_nan=False)
         f.write("\n")
     os.replace(tmp, path)
 
@@ -127,8 +143,21 @@ def check_previous(log):
 
 
 def api_payload(log, prediction):
-    """What /api/daily serves: latest prediction + recent history."""
+    """What /api/daily serves: LOGGED latest prediction + history.
+
+    Website wahi dikhaye jo record me hai: duplicate rerun par naya
+    prediction payload purane logged numbers ko nahi badlega.
+    """
     payload = dict(prediction)
+    if log["entries"]:
+        latest = log["entries"][-1]
+        payload["indices"] = {
+            name: {**info,
+                   "tomorrow": info.get("tomorrow"),
+                   "five_days": info.get("five_days")}
+            for name, info in (latest.get("indices") or {}).items()}
+        payload["generated_at"] = latest.get("generated_at")
+        payload["close_date"] = latest.get("close_date")
     payload["available"] = True
     payload["history"] = log["entries"][-HISTORY_IN_API:]
     return payload

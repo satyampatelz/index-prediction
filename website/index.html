@@ -186,7 +186,7 @@
     </div>
     <div class="err" id="priceErr"></div>
     <div class="refresh-row">
-      <div class="refresh-note" id="refreshNote">Auto-refresh every 60 seconds</div>
+      <div class="refresh-note" id="refreshNote">Auto-refresh every 15 seconds</div>
       <button class="btn" id="refreshBtn" type="button">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12a9 9 0 1 1-2.64-6.36"/><path d="M21 3v6h-6"/></svg>
         Refresh now
@@ -370,6 +370,17 @@
     }
     var state = robotData.state || {};
     var summary = robotData.summary || {};
+    if (robotData.state_stale){
+      el.textContent = "ROBOT — STALE";
+      el.className = "signal-state wait";
+      why.textContent = "Robot state purana hai (" +
+        (robotData.state_age_seconds != null
+          ? Math.round(robotData.state_age_seconds/60) + " min old"
+          : "time unknown") +
+        ") — robot band ho sakta hai, is par bharosa mat karo. Paper only.";
+      meta.textContent = "";
+      return;
+    }
     var trade = state.trade;
     if (state.status === "IN_TRADE" && trade){
       el.textContent = "HOLD — " + (trade.option_label ||
@@ -392,7 +403,7 @@
       }
       signalStat(details, "Entry", trade.entry_price);
       signalStat(details, "Current", current);
-      signalStat(details, "P/L points",
+      signalStat(details, "P/L points (gross, cost se pehle)",
         pnl == null ? null : signed(pnl));
       signalStat(details, "Target", trade.target);
       signalStat(details, "Stoploss", trade.stoploss);
@@ -416,7 +427,7 @@
         "Robot waiting for a LO signal.") +
         " Paper only — max 60 min hold, max 3 trades a day.";
       signalStat(details, "Trades today", summary.trades_today);
-      signalStat(details, "Net after cost",
+      signalStat(details, "Net after est. cost",
         summary.net_points_after_cost == null ? null
           : signed(summary.net_points_after_cost) + " pts");
       signalStat(details, "Wins / Losses",
@@ -477,10 +488,29 @@
     }
 
     var decision = sig.decision || "WAIT";
+    var sigAge = sig.age_seconds;
+    if (sig.stale_signal || sig.is_today === false){
+      // Mara hua / kal ka signal live LO bankar nahi dikhega.
+      el.textContent = "WAIT — STALE SIGNAL";
+      el.className = "signal-state wait";
+      chips[2].className = "state-chip active-wait";
+      why.textContent = "Last signal purana hai (" +
+        (sig.poll_date ? sig.poll_date + " " : "") +
+        (sig.poll_time || "—") + " IST" +
+        (sigAge != null ? ", " + Math.round(sigAge/60) + " min old" : "") +
+        "). Purane signal par trade nahi karna. Paper only, not investment advice.";
+      signalStat(details, "Data", "STALE");
+      signalStat(details, "Poll time",
+        sig.poll_time ? sig.poll_time + " IST" : null);
+      cd.style.display = "inline-flex";
+      cd.innerHTML = "Market closes in <span class='mono'>"+countdownText(CLOSE,t)+"</span>";
+      return;
+    }
     if (decision === "LO"){
       el.textContent = sig.option ? ("LO — " + sig.option)
         : ("LO" + (sig.direction ? " ("+sig.direction+")" : ""));
-      el.className = "signal-state call";
+      el.className = "signal-state " +
+        (sig.direction === "neeche" ? "put" : "call");
       chips[sig.direction === "neeche" ? 1 : 0].className =
         "state-chip active-wait";
     } else if (decision === "MAT LO"){
@@ -496,14 +526,17 @@
       whyText += "STALE DATA — last candle " + (sig.entry_time || "—") +
         " IST, poll " + (sig.poll_time || "—") + " IST. ";
     }
-    whyText += "Paper only — not investment advice, do not trade real money on this.";
+    whyText += "Chance model ka andaaz hai, asal odds nahi (65% wala signal asal me ~54-60% sahi hota hai). Paper only — not investment advice, do not trade real money on this.";
     why.textContent = whyText;
 
     signalStat(details, "Entry", sig.entry);
     signalStat(details, "Target", sig.target);
     signalStat(details, "Stoploss", sig.stoploss);
-    signalStat(details, "Chance",
-      sig.chance_pct == null ? null : sig.chance_pct + "%");
+    signalStat(details, "Chance (model andaaz)",
+      sig.chance_pct == null ? null
+        : sig.chance_pct + "% " + (sig.direction || ""));
+    signalStat(details, "Signal age",
+      sigAge == null ? null : Math.max(0, Math.round(sigAge)) + " sec");
     signalStat(details, "Exit by", sig.exit_by);
     signalStat(details, "Poll time",
       sig.poll_time ? sig.poll_time + " IST" : null);
@@ -679,7 +712,7 @@
     }).then(function(){
       fetching = false;
       btn.disabled = false; btn.classList.remove("spinning");
-      nextRefreshAt = Date.now() + 60000;
+      nextRefreshAt = Date.now() + 15000;
     });
   }
 
@@ -809,7 +842,7 @@
     if (nextRefreshAt){
       var sec = Math.max(0, Math.round((nextRefreshAt-Date.now())/1000));
       $("refreshNote").textContent = fetching ? "Refreshing…" :
-        "Auto-refresh every 60 seconds · next in " + sec + "s";
+        "Auto-refresh every 15 seconds · next in " + sec + "s";
     }
   }, 1000);
   document.addEventListener("visibilitychange", function(){
@@ -820,9 +853,9 @@
   setInterval(tick, 1000);
   loadPrice(false);
   loadSignal();
-  setInterval(loadSignal, 60000);
+  setInterval(loadSignal, 15000);
   loadRobot();
-  setInterval(loadRobot, 60000);
+  setInterval(loadRobot, 15000);
   loadDaily();
 })();
 </script>

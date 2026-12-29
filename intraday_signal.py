@@ -1083,6 +1083,15 @@ def mode_once():
 
 
 def mode_live(max_polls=None):
+    # Ek hi live process: dusra start ho to ruk jao (duplicate poll/log).
+    import fcntl
+    os.makedirs(DATA, exist_ok=True)
+    lock_f = open(os.path.join(DATA, "intraday.lock"), "w")
+    try:
+        fcntl.flock(lock_f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        print("Intraday signal pehle se chal raha hai (lock hai), ruk raha hu.")
+        return
     now = now_ist()
     print("=== Live Intraday Signal (paper only) ===")
     print(f"Time: {now.strftime('%Y-%m-%d %H:%M')} IST")
@@ -1120,7 +1129,7 @@ def mode_live(max_polls=None):
                     if t + timedelta(minutes=5) <= now and t.date() == now.date()]
             if done:
                 bar_times[name] = done[-1]
-        print(f"\n--- {now.strftime('%H:%M:%S')} IST poll ---")
+        print(f"\n--- {now.strftime('%Y-%m-%d %H:%M:%S')} IST poll ---")
         print_warnings(warnings)
         if len(bar_times) == len(INDICES):
             try:
