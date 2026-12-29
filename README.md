@@ -117,6 +117,13 @@ pip install -r requirements.txt
 python3 model_v3.py
 ```
 
+For just today's prediction (what the daily cron runs, no
+walk-forward test years):
+
+```bash
+.venv/bin/python daily_prediction.py
+```
+
 Data comes from Yahoo Finance chart data (public, no key needed) and
 is cached in `data/`. The futures basis signals read
 `data/bhavcopy_summary.csv`; if it is missing the model still runs
@@ -133,11 +140,13 @@ versions, kept for comparison.
       expiry / ADR / midcap, futures basis + open interest;
       IV/PCR, participant OI, ETF premium and extra calendar
       signals tested and rejected
-- [ ] Daily paper prediction log, checked every evening
-- [ ] Record data nobody archives: pre-open imbalance, closing
+- [x] Daily paper prediction log, checked every evening
+      (daily_prediction.py, 16:05 IST cron; append-only)
+- [x] Record data nobody archives: pre-open imbalance, closing
       auction, GIFT snapshots, option-chain snapshots
 - [ ] Better 5-day / intraday models
-- [ ] Premium dashboard showing all three indices and timeframes
+- [x] Dashboard showing live price, real paper signal and
+      tomorrow / 5-day chances for all three indices
 
 ## Intraday indicator (paper only)
 
@@ -259,53 +268,45 @@ project, not financial advice.
 
 ## Public website and Oracle server deploy
 
-`website/index.html` is the public NIFTY Signal Dashboard page in
-English: live price, day high/low, day chart, IST clock with
-seconds, and an honest WAIT / MARKET CLOSED signal card. The real
-model does not run on this page and no paper record is saved there,
-so it never invents a signal.
+Live: **https://indexprediction.duckdns.org/**
 
-To put it on an Oracle Cloud server (Ubuntu), SSH into the server
-and run:
+`website/index.html` is the public dashboard: live NIFTY price, day
+chart, the model's **real latest paper signal** (LO / MAT LO / RUKO
+with entry, target, stoploss, chance and poll time, shown publicly
+by the owner's choice), and a Tomorrow / Next 5 Days card for all
+three indices. If data is stale or a feed is unavailable, the page
+says so instead of inventing numbers. Paper only — not investment
+advice.
+
+The server is an Oracle Cloud Ubuntu VM running **Caddy** (not
+nginx — installing nginx there would fight Caddy for port 80 and
+break the other sites on the same server). One idempotent script
+installs/updates everything:
 
 ```bash
 git clone https://github.com/satyampatelz/index-prediction.git
 cd index-prediction
-sudo apt update && sudo apt install -y nginx
-sudo cp website/index.html /var/www/html/index.html
-sudo systemctl enable --now nginx
+sudo bash deploy/install-server.sh
 ```
 
-Then open `http://YOUR_SERVER_PUBLIC_IP/` in a browser. If the
-page does not open, allow port 80 in the Oracle console
-(VCN > Security Lists > Ingress Rules: source 0.0.0.0/0, TCP,
-destination port 80) and on the server itself:
+It sets up, all in IST, Mon–Fri:
 
-```bash
-sudo iptables -I INPUT -p tcp --dport 80 -j ACCEPT
-```
+| Time | What |
+|---|---|
+| 09:05 / 15:40 / 19:30 | `record_data.py` — data nobody archives |
+| 09:16 | `intraday_signal.py --live` — paper signal, polls every 5 min |
+| 16:05 | `daily_prediction.py` — tomorrow / 5-day prediction, yesterday checked sahi/galat |
+| 20:00 | Backup of `data/recorded/` + paper/daily logs to `/opt/index-prediction-backups/` (same disk, 14-day rotation; off-server backup is not included) |
+| every 15 min | Auto-pull latest `main` from GitHub (`data/` untouched) |
 
-To run the paper indicator on the same server:
+APIs served by `server/api_server.py` (stdlib only, port 18093
+behind Caddy): `/api/nifty` (Yahoo chart JSON, 45-second cache,
+query1→query2 fallback), `/api/signal` (latest intraday signal +
+paper log), `/api/daily` (daily prediction + checked history),
+`/api/health` (last poll / recorder / daily dates).
 
-```bash
-cd index-prediction
-python3 -m venv .venv
-.venv/bin/pip install -r requirements.txt
-.venv/bin/python intraday_signal.py --live
-```
+`website/nginx-nifty-api.conf` is kept only as an alternative for a
+different server that already runs nginx. Do not install nginx on
+this Oracle server.
 
 Paper only. No broker login, no orders, no real money.
-
-### Live price fix (own-server API)
-
-Free CORS proxies are unreliable, so the page first asks your own
-server at `/api/nifty`. Add the location block from
-`website/nginx-nifty-api.conf` inside your nginx `server { ... }`
-block, then:
-
-```bash
-sudo nginx -t && sudo systemctl reload nginx
-curl -s https://indexprediction.duckdns.org/api/nifty | head -c 200
-```
-
-If JSON comes back, the live price will load on the page.

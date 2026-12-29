@@ -118,6 +118,22 @@
   .state-chip.active-wait small{color:var(--amber);opacity:.85}
   @media (max-width:560px){.states{grid-template-columns:repeat(2,1fr)}}
 
+  /* signal details + daily prediction */
+  .signal-details{display:grid;grid-template-columns:repeat(3,1fr);gap:10px;
+    margin:18px auto 0;max-width:640px;text-align:left}
+  .signal-details:empty{display:none}
+  @media (max-width:560px){.signal-details{grid-template-columns:repeat(2,1fr)}}
+  .daily-grid{display:grid;grid-template-columns:repeat(3,1fr);gap:10px;margin-top:14px}
+  @media (max-width:640px){.daily-grid{grid-template-columns:1fr}}
+  .daily-item{background:rgba(255,255,255,.025);border:1px solid var(--line-soft);
+    border-radius:12px;padding:14px}
+  .daily-item h3{margin:0 0 8px;font-size:15px;font-weight:800}
+  .daily-item p{margin:4px 0;color:var(--muted);font-size:13.5px;font-weight:600;line-height:1.55}
+  .daily-item p b{color:var(--text)}
+  .daily-meta{margin-top:12px;color:var(--muted);font-size:13px;font-weight:600;line-height:1.6}
+  .sig-yes{color:var(--green);font-weight:800}
+  .sig-no{color:var(--amber);font-weight:800}
+
   /* honesty / footer */
   .honest{display:flex;gap:14px}
   .honest .icon{flex:none;width:38px;height:38px;border-radius:11px;background:var(--amber-dim);
@@ -189,11 +205,18 @@
     </div>
   </section>
 
+  <!-- DAILY PREDICTION -->
+  <section class="card" aria-label="Tomorrow and next 5 days prediction">
+    <div class="card-label">Tomorrow / Next 5 Days · Daily Model</div>
+    <div id="dailyBody"><p class="daily-meta">Loading daily prediction…</p></div>
+  </section>
+
   <!-- SIGNAL -->
   <section class="card signal" aria-label="Signal">
     <div class="card-label">Afternoon Signal · Paper Trading</div>
     <div class="signal-state closed" id="signalState">—</div>
     <p class="signal-why" id="signalWhy"></p>
+    <div class="signal-details" id="signalDetails"></div>
     <div class="countdown" id="countdown" style="display:none"></div>
     <div class="states" id="states">
       <div class="state-chip" data-state="call">BUY CALL<small>model expects up</small></div>
@@ -210,7 +233,7 @@
     </div>
     <div>
       <h2>Paper trading only — no real money</h2>
-      <p>This is a <b>public, view-only page</b>. It shows the live NIFTY price, but the real model does not run here and no paper record is saved on this page — that stays on the owner's private dashboard. So this page never invents a signal.</p>
+      <p>This page shows the live NIFTY price and the model's <b>real latest paper signal</b> from the owner's server, with its poll time. If the data is stale or the signal is unavailable, the page says so instead of inventing one.</p>
       <p>In backtests the afternoon model was right about <b>61% of the time</b> on confident days, and it was <b>negative after trading costs</b>. That is why it is paper trading only. Nothing here is financial advice — please do not trade real money on this.</p>
     </div>
   </section>
@@ -289,11 +312,33 @@
     return (h>0 ? h+"h " : "") + pad(m)+"m "+pad(s)+"s";
   }
 
+  /* ---------- real signal from own server /api/signal ---------- */
+  var signalData = null;      // last /api/signal payload
+  var signalLoadFailed = false;
+
+  function loadSignal(){
+    fetch("/api/signal", {cache:"no-store"})
+      .then(function(r){ if(!r.ok) throw new Error("HTTP "+r.status); return r.json(); })
+      .then(function(data){ signalData = data; signalLoadFailed = false; tick(); })
+      .catch(function(){ signalLoadFailed = true; tick(); });
+  }
+
+  function signalStat(grid, label, value){
+    if (value == null || value === "") return;
+    var box = document.createElement("div"); box.className = "stat";
+    var k = document.createElement("div"); k.className = "k"; k.textContent = label;
+    var v = document.createElement("div"); v.className = "v mono";
+    v.textContent = (typeof value === "number") ? num(value) : String(value);
+    box.appendChild(k); box.appendChild(v); grid.appendChild(box);
+  }
+
   function renderSignal(t, st){
     var el = $("signalState"), why = $("signalWhy"), cd = $("countdown");
+    var details = $("signalDetails");
     var chips = $("states").children;
     for (var i=0;i<chips.length;i++) chips[i].className = "state-chip";
     cd.style.display = "none";
+    details.innerHTML = "";
 
     if (st === "closed"){
       el.textContent = "MARKET CLOSED"; el.className = "signal-state closed";
@@ -309,18 +354,152 @@
       }
       return;
     }
-    // market open
-    el.textContent = "WAIT"; el.className = "signal-state wait";
-    chips[2].className = "state-chip active-wait";
-    if (t.mins < SIGNAL){
-      why.innerHTML = "The model only looks for a signal in the afternoon. Signals run after <b>1:30 PM IST</b> — until then, the honest answer is <b>WAIT</b>.";
+
+    // Market open: show the REAL latest signal from the server.
+    var sig = signalData && signalData.signal;
+    if (!sig || !sig.available){
+      el.textContent = "WAIT"; el.className = "signal-state wait";
+      chips[2].className = "state-chip active-wait";
+      why.textContent = signalLoadFailed
+        ? "Signal unavailable right now — the server signal feed could not be loaded. No signal is invented here. Paper only, not investment advice."
+        : (t.mins < SIGNAL
+            ? "Signals run after 1:30 PM IST — until then the honest answer is WAIT / RUKO. Loading the latest server signal…"
+            : "Loading the latest server signal…");
       cd.style.display = "inline-flex";
-      cd.innerHTML = "Signal window opens in <span class='mono'>"+countdownText(SIGNAL,t)+"</span>";
-    } else {
-      why.innerHTML = "The signal window is open, but <b>no live signal is shown on this public page</b> — the model and its paper record stay on the owner's private dashboard. Do not trade on this page.";
-      cd.style.display = "inline-flex";
-      cd.innerHTML = "Market closes in <span class='mono'>"+countdownText(CLOSE,t)+"</span>";
+      cd.innerHTML = (t.mins < SIGNAL
+        ? "Signal window opens in <span class='mono'>"+countdownText(SIGNAL,t)+"</span>"
+        : "Market closes in <span class='mono'>"+countdownText(CLOSE,t)+"</span>");
+      return;
     }
+
+    var decision = sig.decision || "WAIT";
+    if (decision === "LO"){
+      el.textContent = sig.option ? ("LO — " + sig.option)
+        : ("LO" + (sig.direction ? " ("+sig.direction+")" : ""));
+      el.className = "signal-state call";
+      chips[sig.direction === "neeche" ? 1 : 0].className =
+        "state-chip active-wait";
+    } else if (decision === "MAT LO"){
+      el.textContent = "MAT LO"; el.className = "signal-state put";
+      chips[3].className = "state-chip active-wait";
+    } else {
+      el.textContent = decision; el.className = "signal-state wait";
+      chips[2].className = "state-chip active-wait";
+    }
+
+    var whyText = sig.reason ? ("Kyun: " + sig.reason + " ") : "";
+    if (sig.stale){
+      whyText += "STALE DATA — last candle " + (sig.entry_time || "—") +
+        " IST, poll " + (sig.poll_time || "—") + " IST. ";
+    }
+    whyText += "Paper only — not investment advice, do not trade real money on this.";
+    why.textContent = whyText;
+
+    signalStat(details, "Entry", sig.entry);
+    signalStat(details, "Target", sig.target);
+    signalStat(details, "Stoploss", sig.stoploss);
+    signalStat(details, "Chance",
+      sig.chance_pct == null ? null : sig.chance_pct + "%");
+    signalStat(details, "Exit by", sig.exit_by);
+    signalStat(details, "Poll time",
+      sig.poll_time ? sig.poll_time + " IST" : null);
+    signalStat(details, "Candle time",
+      sig.entry_time ? sig.entry_time + " IST" : null);
+    if (sig.stale) signalStat(details, "Data", "STALE");
+
+    cd.style.display = "inline-flex";
+    cd.innerHTML = (t.mins < SIGNAL
+      ? "Signal window opens in <span class='mono'>"+countdownText(SIGNAL,t)+"</span>"
+      : "Market closes in <span class='mono'>"+countdownText(CLOSE,t)+"</span>");
+  }
+
+  /* ---------- daily prediction card /api/daily ---------- */
+  function dailyLine(parent, label, horizon){
+    var p = document.createElement("p");
+    if (!horizon || horizon.up_pct == null){
+      p.textContent = label + ": —";
+    } else {
+      var dir = horizon.up_pct >= 50 ? "up" : "down";
+      var b = document.createElement("b");
+      b.textContent = label + ": " + horizon.up_pct + "% up";
+      p.appendChild(b);
+      p.appendChild(document.createTextNode(" · "));
+      var s = document.createElement("span");
+      s.className = horizon.signal ? "sig-yes" : "sig-no";
+      s.textContent = horizon.signal ? ("signal (" + dir + ")") : "no signal";
+      p.appendChild(s);
+    }
+    parent.appendChild(p);
+  }
+
+  function loadDaily(){
+    var body = $("dailyBody");
+    fetch("/api/daily", {cache:"no-store"})
+      .then(function(r){ if(!r.ok) throw new Error("HTTP "+r.status); return r.json(); })
+      .then(function(data){
+        body.innerHTML = "";
+        if (!data || !data.available || !data.indices){
+          var p = document.createElement("p"); p.className = "daily-meta";
+          p.textContent = "Daily prediction not available yet — it is generated after market close (4:05 PM IST, Mon–Fri). No numbers are invented here.";
+          body.appendChild(p);
+          return;
+        }
+        var grid = document.createElement("div"); grid.className = "daily-grid";
+        ["NIFTY","BANKNIFTY","SENSEX"].forEach(function(key){
+          var info = data.indices[key];
+          if (!info) return;
+          var item = document.createElement("div"); item.className = "daily-item";
+          var h = document.createElement("h3");
+          h.textContent = info.display || key;
+          item.appendChild(h);
+          var close = document.createElement("p");
+          close.textContent = "Close " + num(info.close) +
+            (info.close_date ? " · " + info.close_date : "");
+          item.appendChild(close);
+          dailyLine(item, "Tomorrow", info.tomorrow);
+          dailyLine(item, "Next 5 days", info.five_days);
+          if (info.tomorrow_range && info.tomorrow_range.length === 2){
+            var range = document.createElement("p");
+            range.textContent = "Tomorrow range about " +
+              num(info.tomorrow_range[0], 0) + " – " +
+              num(info.tomorrow_range[1], 0);
+            item.appendChild(range);
+          }
+          grid.appendChild(item);
+        });
+        body.appendChild(grid);
+
+        var meta = document.createElement("p"); meta.className = "daily-meta";
+        var metaText = "Generated " + (data.generated_at || "—") +
+          " · Paper only, not investment advice.";
+        // Last checked result (sahi/galat), if history has one.
+        var history = data.history || [];
+        for (var i = history.length - 1; i >= 0; i--){
+          var entry = history[i], parts = [];
+          ["NIFTY","BANKNIFTY","SENSEX"].forEach(function(key){
+            var info = entry.indices && entry.indices[key];
+            var res = info && info.result;
+            if (res){
+              var word = res.verdict === "correct" ? "sahi (correct)"
+                : res.verdict === "wrong" ? "galat (wrong)" : "no signal";
+              parts.push((info.display || key) + ": " + word);
+            }
+          });
+          if (parts.length){
+            metaText += " Last checked (" + entry.close_date +
+              " prediction): " + parts.join(" · ") + ".";
+            break;
+          }
+        }
+        meta.textContent = metaText;
+        body.appendChild(meta);
+      })
+      .catch(function(){
+        body.innerHTML = "";
+        var p = document.createElement("p"); p.className = "daily-meta";
+        p.textContent = "Daily prediction unavailable right now — the feed could not be loaded. No numbers are invented here.";
+        body.appendChild(p);
+      });
   }
 
   function renderStale(t, st){
@@ -535,6 +714,9 @@
   tick();
   setInterval(tick, 1000);
   loadPrice(false);
+  loadSignal();
+  setInterval(loadSignal, 60000);
+  loadDaily();
 })();
 </script>
 </body>

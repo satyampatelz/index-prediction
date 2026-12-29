@@ -30,11 +30,31 @@
 # - Accuracy near 53-56% on confident days is normal for this task.
 #   Paper only. This is not investment advice.
 
+import argparse
 import json
 import os
+import sys
 import urllib.parse
 import urllib.request
 import warnings
+from datetime import datetime
+from zoneinfo import ZoneInfo
+
+# Parse args before the heavy imports / data loading so --help is
+# instant and never touches the network.
+_parser = argparse.ArgumentParser(
+    description="Model v3: tomorrow and next-5-days direction, chance "
+                "and range for NIFTY 50, Bank NIFTY and Sensex. "
+                "Paper only, not investment advice.")
+_parser.add_argument(
+    "--today-only", action="store_true",
+    help="skip the walk-forward test years; only print today's "
+         "prediction (used by the daily cron)")
+_parser.add_argument(
+    "--json-out", metavar="PATH", default=None,
+    help="also write today's prediction as JSON to PATH")
+ARGS = _parser.parse_args() if __name__ == "__main__" else \
+    _parser.parse_args([])
 
 warnings.filterwarnings("ignore")
 import numpy as np
@@ -90,11 +110,7 @@ UNIVERSES = {"NIFTY": NIFTY_STOCKS, "BANKNIFTY": BANK_STOCKS,
 ADR_TICKERS = ["INFY", "WIT", "HDB", "IBN", "RDY"]  # WIT = Wipro ADR
 
 
-def fetch(symbol, range_="15y", interval="1d"):
-    name = symbol.replace("^", "").replace("=", "_").replace("-", "_")
-    path = f"data/{name}_{interval}.csv"
-    if os.path.exists(path):
-        return pd.read_csv(path, parse_dates=["date"])
+def download(symbol, range_="15y", interval="1d"):
     url = ("https://query1.finance.yahoo.com/v8/finance/chart/"
            + urllib.parse.quote(symbol, safe="")
            + f"?range={range_}&interval={interval}")
@@ -107,7 +123,32 @@ def fetch(symbol, range_="15y", interval="1d"):
     df = pd.DataFrame({"date": times, "open": quote["open"],
                        "high": quote["high"], "low": quote["low"],
                        "close": quote["close"]}).dropna()
-    df = df.drop_duplicates("date")
+    return df.drop_duplicates("date")
+
+
+def fetch(symbol, range_="15y", interval="1d"):
+    name = symbol.replace("^", "").replace("=", "_").replace("-", "_")
+    path = f"data/{name}_{interval}.csv"
+    if os.path.exists(path):
+        cached = pd.read_csv(path, parse_dates=["date"])
+        if not ARGS.today_only:
+            return cached
+        # Daily run: the cache alone would freeze the model on the
+        # day it was first downloaded. Fetch just the last month and
+        # merge it in; if Yahoo fails, fall back to the cache and
+        # say so instead of silently predicting from old data.
+        try:
+            fresh = download(symbol, range_="1mo", interval=interval)
+        except Exception as exc:
+            print(f"  fresh fetch failed for {symbol} "
+                  f"({type(exc).__name__}) - using cache, "
+                  "data may be old")
+            return cached
+        df = pd.concat([cached, fresh]).drop_duplicates(
+            "date", keep="last").sort_values("date")
+        df.to_csv(path, index=False)
+        return df
+    df = download(symbol, range_=range_, interval=interval)
     df.to_csv(path, index=False)
     return df
 
@@ -498,11 +539,14 @@ def report(label, probs, actual, next_ret=None):
 
 
 frames = {}
-print("\n=== TEST YEARS 2022-2026 (walk-forward) ===")
+if not ARGS.today_only:
+    print("\n=== TEST YEARS 2022-2026 (walk-forward) ===")
 for name in INDICES:
     df, feats = build_all(name)
     frames[name] = (df, feats)
     print(f"\n{DISPLAY[name]}  ({len(feats)} signals, {len(df)} days)")
+    if ARGS.today_only:
+        continue
     for target, horizon, label in [("up_tomorrow", 1, "tomorrow"),
                                    ("up_5days", 5, "5 days")]:
         probs, actual, rets = [], [], []
@@ -520,19 +564,46 @@ for name in INDICES:
         report(label, probs, actual, rets if horizon == 1 else None)
 
 print("\n=== TODAY'S PREDICTION (paper only, do not trade on this) ===")
+today = {
+    "available": True,
+    "generated_at": datetime.now(ZoneInfo("Asia/Kolkata"))
+    .isoformat(timespec="seconds"),
+    "indices": {},
+}
 for name, (df, feats) in frames.items():
     last = df.iloc[[-1]]
     parts = []
-    for target, label in [("up_tomorrow", "tomorrow"), ("up_5days", "5 days")]:
+    horizons = {}
+    for target, label, key in [("up_tomorrow", "tomorrow", "tomorrow"),
+                               ("up_5days", "5 days", "five_days")]:
         train = df.dropna(subset=feats + [target])
-        p = predict_prob(train, last, feats, target)[0]
-        signal = "SIGNAL" if abs(p - 0.5) > 0.05 else "no signal"
-        parts.append(f"{label}: up {p*100:.0f}% ({signal})")
-    close = last["close"].iloc[0]
-    rng = close * last["vol_20"].iloc[0]
-    print(f"{DISPLAY[name]}: close {close:,.0f} on {last['date'].iloc[0].date()} | "
+        p = float(predict_prob(train, last, feats, target)[0])
+        signal = abs(p - 0.5) > 0.05
+        horizons[key] = {"up_pct": round(p * 100, 1), "signal": bool(signal)}
+        parts.append(f"{label}: up {p*100:.0f}% "
+                     f"({'SIGNAL' if signal else 'no signal'})")
+    close = float(last["close"].iloc[0])
+    rng = close * float(last["vol_20"].iloc[0])
+    close_date = str(last["date"].iloc[0].date())
+    today["indices"][name] = {
+        "display": DISPLAY[name],
+        "close": round(close, 2),
+        "close_date": close_date,
+        "tomorrow": horizons["tomorrow"],
+        "five_days": horizons["five_days"],
+        "tomorrow_range": [round(close - rng, 2), round(close + rng, 2)],
+    }
+    print(f"{DISPLAY[name]}: close {close:,.0f} on {close_date} | "
           + " | ".join(parts)
           + f" | tomorrow range about {close-rng:,.0f} - {close+rng:,.0f}")
+
+if ARGS.json_out:
+    out_dir = os.path.dirname(os.path.abspath(ARGS.json_out))
+    os.makedirs(out_dir, exist_ok=True)
+    with open(ARGS.json_out, "w") as f:
+        json.dump(today, f, indent=2)
+        f.write("\n")
+    print(f"Wrote {ARGS.json_out}")
 
 print("\nNo signal means the model is not confident enough that day.")
 print("That is a feature, not a failure: weak days are skipped.")
