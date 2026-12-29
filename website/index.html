@@ -344,10 +344,9 @@
   function sources(){
     var bust = "&_=" + Date.now();
     return [
-      { url: YAHOO, wrap:false },
-      { url: "https://api.allorigins.win/raw?url=" + encodeURIComponent(YAHOO) + bust, wrap:false },
-      { url: "https://api.allorigins.win/get?url=" + encodeURIComponent(YAHOO2) + bust, wrap:true },
-      { url: "https://corsproxy.io/?url=" + encodeURIComponent(YAHOO), wrap:false }
+      { url: "/api/nifty", wrap:false, ms:8000 },
+      { url: "https://api.allorigins.win/get?url=" + encodeURIComponent(YAHOO2) + bust, wrap:true, ms:15000 },
+      { url: "https://api.allorigins.win/raw?url=" + encodeURIComponent(YAHOO) + bust, wrap:false, ms:15000 }
     ];
   }
   function fetchWithTimeout(url, ms){
@@ -362,7 +361,7 @@
   function trySources(list, i){
     if (i >= list.length) return Promise.reject(new Error("all sources failed"));
     var s = list[i];
-    return fetchWithTimeout(s.url, 12000).then(function(json){
+    return fetchWithTimeout(s.url, s.ms || 12000).then(function(json){
       if (s.wrap){
         if (!json || !json.contents) throw new Error("empty proxy reply");
         json = JSON.parse(json.contents);

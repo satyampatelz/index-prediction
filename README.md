@@ -291,3 +291,17 @@ python3 -m venv .venv
 ```
 
 Paper only. No broker login, no orders, no real money.
+
+### Live price fix (own-server API)
+
+Free CORS proxies are unreliable, so the page first asks your own
+server at `/api/nifty`. Add the location block from
+`website/nginx-nifty-api.conf` inside your nginx `server { ... }`
+block, then:
+
+```bash
+sudo nginx -t && sudo systemctl reload nginx
+curl -s https://indexprediction.duckdns.org/api/nifty | head -c 200
+```
+
+If JSON comes back, the live price will load on the page.
